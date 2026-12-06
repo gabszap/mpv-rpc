@@ -33,6 +33,24 @@ it("requires a successful acknowledgement before confirming a put", async () => 
     await expect(putLibraryItem({ _id: "tt123" }, "test-key")).rejects.toThrow("acknowledgement");
 });
 
+it("preserves a datastore request's own deadline when the queue supplies a cancellation signal", async () => {
+    const queue = new AbortController();
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+    vi.mocked(axios.post).mockImplementationOnce(async (_url, _body, options) => {
+        deadline.abort();
+        expect(options?.signal?.aborted).toBe(true);
+        return { status: 200, data: { result: { success: true } } };
+    });
+    try {
+        await putLibraryItem({ _id: "tt123" }, "test-key", queue.signal);
+        expect(timeout).toHaveBeenCalledWith(10_000);
+        expect(queue.signal.aborted).toBe(false);
+    } finally {
+        timeout.mockRestore();
+    }
+});
+
 it("confirms absence for creation with an explicit empty list", async () => {
     vi.mocked(axios.post).mockResolvedValue({ status: 200, data: { result: [] } });
     await expect(getLibraryItemForCreation("tt123", "test-key")).resolves.toBeNull();

@@ -4,6 +4,7 @@ import axios from "axios";
 import { config } from "../core/config";
 
 const STREMIO_API_BASE_URL = "https://api.strem.io/api";
+const STREMIO_API_TIMEOUT_MS = 10_000;
 const API_LOG_PATH = path.join(process.cwd(), ".anime_cache", "stremio_api_log.txt");
 
 export function nowTimestamp(): string {
@@ -101,10 +102,11 @@ async function requestStremio(
 ): Promise<unknown> {
     appendApiLog({ direction: "request", method, payload: redactAuthKey(payload) });
 
+    const deadline = AbortSignal.timeout(STREMIO_API_TIMEOUT_MS);
     const response = await axios.post<StremioApiResponse>(`${STREMIO_API_BASE_URL}/${method}`, payload, {
         validateStatus: () => true,
-        timeout: 10_000,
-        signal: signal ?? AbortSignal.timeout(10_000),
+        timeout: STREMIO_API_TIMEOUT_MS,
+        signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
     });
 
     if (response.status < 200 || response.status >= 300) {
