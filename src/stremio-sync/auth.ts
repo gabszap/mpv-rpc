@@ -7,7 +7,7 @@ export type StremioTokens = {
     savedAt: string;
 };
 
-const CONFIG_DIR = path.join(process.cwd(), ".config");
+const CONFIG_DIR = path.resolve(process.env.STREMIO_MPV_CONFIG_DIR || ".config");
 const TOKEN_PATH = path.join(CONFIG_DIR, ".stremio_tokens.json");
 
 function ensureConfigDirectory(): void {

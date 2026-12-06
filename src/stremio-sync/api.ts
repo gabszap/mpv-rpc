@@ -7,10 +7,7 @@ const STREMIO_API_BASE_URL = "https://api.strem.io/api";
 const API_LOG_PATH = path.join(process.cwd(), ".anime_cache", "stremio_api_log.txt");
 
 export function nowTimestamp(): string {
-    const now = new Date();
-    const offset = -4 * 60 * 60 * 1000;
-    const local = new Date(now.getTime() + offset);
-    return local.toISOString().replace("Z", "-04:00");
+    return new Date().toISOString();
 }
 
 function appendApiLog(entry: Record<string, unknown>): void {
@@ -49,38 +46,52 @@ type StremioApiResponse = {
     result?: unknown;
 };
 
-function parseLibraryItem(rawResult: unknown): LibraryItem | null {
+function parseLibraryItem(rawResult: unknown, expectedId: string): LibraryItem | null {
     if (rawResult === null || rawResult === undefined) {
         return null;
     }
 
     if (Array.isArray(rawResult)) {
-        return rawResult.length > 0 ? parseLibraryItem(rawResult[0]) : null;
+        if (rawResult.length === 0) return null;
+        const matches = rawResult.filter((item: unknown) => isRecord(item) && item._id === expectedId);
+        if (matches.length !== 1) throw new Error("Stremio datastore did not return exactly one requested item.");
+        return parseLibraryItem(matches[0], expectedId);
     }
 
-    if (typeof rawResult !== "object") {
+    if (!isRecord(rawResult)) {
         throw new Error("Stremio API returned an invalid library item result.");
     }
 
-    const resultObject = rawResult as Record<string, unknown>;
+    const resultObject = rawResult;
 
     if (Array.isArray(resultObject.items)) {
-        return resultObject.items.length > 0 ? parseLibraryItem(resultObject.items[0]) : null;
+        return parseLibraryItem(resultObject.items, expectedId);
     }
 
     if (typeof resultObject.item === "object" && resultObject.item !== null) {
-        return parseLibraryItem(resultObject.item);
+        return parseLibraryItem(resultObject.item, expectedId);
     }
 
     if (Object.keys(resultObject).length === 0) {
         return null;
     }
 
-    if (typeof resultObject._id !== "string" || resultObject._id.trim().length === 0) {
-        throw new Error("Stremio API returned a library item without _id.");
+    if (resultObject._id !== expectedId || (resultObject.state !== undefined && !isRecord(resultObject.state))) {
+        throw new Error("Stremio API returned a mismatched or invalid library item.");
     }
 
     return resultObject as LibraryItem;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function retryAfterMs(value: unknown): number | undefined {
+    if (typeof value !== "string" && typeof value !== "number") return undefined;
+    const seconds = Number(value);
+    const delay = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(String(value)) - Date.now();
+    return Number.isFinite(delay) ? Math.max(0, delay) : undefined;
 }
 
 async function requestStremio(
@@ -91,19 +102,27 @@ async function requestStremio(
 
     const response = await axios.post<StremioApiResponse>(`${STREMIO_API_BASE_URL}/${method}`, payload, {
         validateStatus: () => true,
+        timeout: 10_000,
+        signal: AbortSignal.timeout(10_000),
     });
 
     if (response.status < 200 || response.status >= 300) {
         appendApiLog({ direction: "response", method, status: response.status, error: "non-2xx status" });
-        throw new Error(`Stremio API ${method} failed with HTTP ${response.status}.`);
+        throw Object.assign(new Error(`Stremio API ${method} failed with HTTP ${response.status}.`), {
+            status: response.status,
+            retryAfterMs: retryAfterMs(response.headers?.["retry-after"]),
+        });
     }
 
-    if (response.data.error) {
-        appendApiLog({ direction: "response", method, status: response.status, error: String(response.data.error) });
-        throw new Error(`Stremio API ${method} failed: ${String(response.data.error)}`);
+    if (isRecord(response.data) && response.data.error) {
+        const apiCode = isRecord(response.data.error) ? response.data.error.code : undefined;
+        appendApiLog({ direction: "response", method, status: response.status, error: "API error", apiCode });
+        throw Object.assign(new Error(`Stremio API ${method} returned an error.`), {
+            status: apiCode === 1 ? 401 : undefined,
+        });
     }
 
-    if (!("result" in response.data)) {
+    if (!isRecord(response.data) || !("result" in response.data)) {
         appendApiLog({ direction: "response", method, status: response.status, error: "no result field" });
         throw new Error(`Stremio API ${method} returned no result field.`);
     }
@@ -143,7 +162,7 @@ export async function getLibraryItem(libraryItemId: string, authKey: string): Pr
         ids: [libraryItemId],
     });
 
-    const parsed = parseLibraryItem(result);
+    const parsed = parseLibraryItem(result, libraryItemId);
     appendApiLog({ direction: "parsed", method: "datastoreGet", libraryItemId, found: parsed !== null });
     return parsed;
 }
@@ -176,9 +195,12 @@ export async function putLibraryItem(item: LibraryItem, authKey: string): Promis
 
     appendApiLog({ direction: "put", method: "datastorePut", itemKeyFields: extractKeyFields(item) });
 
-    await requestStremio("datastorePut", {
+    const result = await requestStremio("datastorePut", {
         authKey,
         collection: "libraryItem",
         changes: [item],
     });
+    if (!isRecord(result) || result.success !== true) {
+        throw new Error("Stremio datastore did not return a successful write acknowledgement.");
+    }
 }
