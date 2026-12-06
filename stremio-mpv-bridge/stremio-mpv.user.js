@@ -2472,7 +2472,6 @@
       modal.classList.remove("active");
       setTimeout(() => modal.remove(), 300);
       document.removeEventListener("keydown", handleEsc);
-      stopBridgePolling();
     };
     const initialMpvArgs = settings.mpvArgsStr;
     const hasUnsavedMpvArgsChanges = () => {
@@ -3067,6 +3066,7 @@
     };
     window.addEventListener("resize", scheduleFloatingButtonLayout);
     window.addEventListener("beforeunload", () => {
+      stopBridgePolling();
       clearInterval(hashCheckInterval);
       window.removeEventListener("resize", scheduleFloatingButtonLayout);
     });

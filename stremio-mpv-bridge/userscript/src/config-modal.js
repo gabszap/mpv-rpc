@@ -1,7 +1,6 @@
 // Configuration modal UI and saving its values.
 
 import { bridgeState, checkServer, postBridgeConfig } from "./bridge-api.js";
-import { stopBridgePolling } from "./bridge-polling.js";
 import { showConfirmModal } from "./confirm-modal.js";
 import { CONFIG } from "./constants.js";
 import { updateButtonInfo } from "./floating-ui.js";
@@ -757,7 +756,6 @@ export function createConfigModal() {
         modal.classList.remove("active");
         setTimeout(() => modal.remove(), 300);
         document.removeEventListener("keydown", handleEsc);
-        stopBridgePolling();
     };
 
     // Track initial MPV args value to detect unsaved changes

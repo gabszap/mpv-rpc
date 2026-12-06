@@ -1,4 +1,4 @@
-// Periodic bridge health polling.
+// Periodic bridge health and active Stremio profile checks.
 
 import { checkServer, revokeChangedStremioProfile } from "./bridge-api.js";
 import { log } from "./logging.js";
@@ -7,7 +7,7 @@ import { showBridgeConnectedToast } from "./toasts.js";
 // ==================== BRIDGE CONNECTION POLLING ====================
 // Polls the bridge health endpoint at a fixed interval.
 // Shows a toast only on the offline -> online transition to avoid spam.
-// The interval is cleared when the modal closes or the script unloads.
+// The interval runs for the lifetime of the page.
 let bridgePollInterval = null;
 
 let wasBridgeOnline = false;

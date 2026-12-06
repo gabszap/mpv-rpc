@@ -1,7 +1,7 @@
 // Entry point: initializes the userscript.
 
 import { checkServer } from "./bridge-api.js";
-import { startBridgePolling } from "./bridge-polling.js";
+import { startBridgePolling, stopBridgePolling } from "./bridge-polling.js";
 import { createConfigModal } from "./config-modal.js";
 import {
     createFloatingButton,
@@ -94,6 +94,7 @@ async function init() {
     window.addEventListener("resize", scheduleFloatingButtonLayout);
 
     window.addEventListener("beforeunload", () => {
+        stopBridgePolling();
         clearInterval(hashCheckInterval);
         window.removeEventListener("resize", scheduleFloatingButtonLayout);
     });
