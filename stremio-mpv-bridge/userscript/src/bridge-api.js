@@ -1,6 +1,7 @@
 // HTTP communication with the local bridge server (config sync, /play, health).
 
 import { CONFIG } from "./constants.js";
+import { STREMIO_PLAYBACK_PROTOCOL, diagnosticSessionId, diagnosticVersion } from "../../shared/stremio-protocol.js";
 import { log } from "./logging.js";
 import { fingerprintStremioProfile, readActiveStremioProfile } from "./profile-auth.js";
 import { settings } from "./settings.js";
@@ -15,6 +16,11 @@ export const bridgeState = { pendingConfig: null };
 const PROFILE_MONITOR_KEY = "mpv-rpc-profile-monitor";
 let pendingProfileCheck = null;
 let checkProfileAgain = false;
+let lastHealthDiagnostic = "";
+
+function getUserscriptVersion() {
+    return diagnosticVersion(typeof GM_info === "undefined" ? undefined : GM_info.script?.version);
+}
 
 function postProfileStatus(route, data, timeout = 3000) {
     return new Promise((resolve, reject) => {
@@ -172,6 +178,9 @@ function buildBridgeStremioMeta(content) {
     if (content.nameSource === "metadata-by-id" && getNonEmptyString(content.name)) {
         meta.name = content.name.trim();
         meta.nameSource = content.nameSource;
+        if (content.metadataOrigin === "cinemeta" || content.metadataOrigin === "addon") {
+            meta.metadataOrigin = content.metadataOrigin;
+        }
     }
     if (content.mappingVerified === true) meta.mappingVerified = true;
     if (Array.isArray(content.catalogVideoIds)) meta.catalogVideoIds = content.catalogVideoIds;
@@ -185,7 +194,30 @@ export async function checkServer() {
             method: "GET",
             url: `${CONFIG.SERVER_URL}/health`,
             timeout: 5000,
-            onload: (res) => r(res.status === 200),
+            onload: (res) => {
+                if (res.status !== 200) {
+                    lastHealthDiagnostic = "";
+                    r(false);
+                    return;
+                }
+                try {
+                    const health = JSON.parse(res.responseText);
+                    const diagnostic = JSON.stringify({
+                        userscriptVersion: getUserscriptVersion(),
+                        bridgeVersion: diagnosticVersion(health?.bridgeVersion),
+                        playbackProtocol: Number.isSafeInteger(health?.playbackProtocol)
+                            ? health.playbackProtocol
+                            : undefined,
+                    });
+                    if (lastHealthDiagnostic !== diagnostic) {
+                        lastHealthDiagnostic = diagnostic;
+                        log("[Bridge] Versions", diagnostic);
+                    }
+                } catch {
+                    // Older health responses may not report a version.
+                }
+                r(true);
+            },
             onerror: () => r(false),
             ontimeout: () => r(false),
         }),
@@ -234,11 +266,25 @@ async function sendToMPVInner(playlist, title, isCurrent) {
                 stremioProfileMonitor: monitorId,
                 stremioContext: buildBridgeStremioMeta(title),
                 playlistHistoryMode: title.playlistHistoryMode,
+                playbackProtocol: STREMIO_PLAYBACK_PROTOCOL,
+                userscriptVersion: getUserscriptVersion(),
             }),
             onload: (r) => {
                 if (r.status !== 200) {
-                    reject(new Error("Server error"));
+                    reject(
+                        new Error(
+                            r.status === 409
+                                ? "Update the bridge and userscript to compatible versions."
+                                : "Server error",
+                        ),
+                    );
                     return;
+                }
+                try {
+                    const diagnosticId = diagnosticSessionId(JSON.parse(r.responseText)?.diagnosticId);
+                    if (diagnosticId) log("[Bridge] Playback diagnostic ID", diagnosticId);
+                } catch {
+                    // Older bridge builds may omit a session ID.
                 }
                 void revokeChangedStremioProfile();
                 resolve();

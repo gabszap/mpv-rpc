@@ -6,9 +6,22 @@ const path = require("node:path");
 const fs = require("node:fs");
 const crypto = require("node:crypto");
 const net = require("node:net");
-const { readPlaylistHistory, verifyCatalogVideoIds } = require("./playlist-history");
+const { readPlaylistHistory } = require("./playlist-history");
 const { HISTORY_LOOKAHEAD, selectFollowingEpisodes } = require("./shared/playlist-selection");
 const { extractReleaseGroup, findBestStream: findBestStreamShared } = require("./shared/stream-selection");
+const {
+    createStremioMetadataResolver,
+    parseSeriesVideoPosition,
+    verifyCatalogVideoIds,
+} = require("./shared/stremio-metadata");
+const {
+    STREMIO_PLAYBACK_PROTOCOL,
+    diagnosticMediaId,
+    diagnosticMetadata,
+    diagnosticSessionId,
+    diagnosticVersion,
+} = require("./shared/stremio-protocol");
+const bridgeVersion = require("./package.json").version;
 
 // Load .env from project root (shared with mpv-rpc)
 try {
@@ -49,6 +62,13 @@ function getDefaultMpvPipePath() {
 const MPV_IPC_PATH = process.env.MPV_IPC_PATH || getDefaultMpvPipePath();
 
 app.use(express.json());
+app.get("/diagnostics", (_req, res) => {
+    res.set("Cache-Control", "no-store").json({
+        bridgeVersion,
+        playbackProtocol: STREMIO_PLAYBACK_PROTOCOL,
+        playback: playbackDiagnostics(readConfig().stremioPlayback),
+    });
+});
 app.use(
     cors({
         origin: ["https://web.stremio.com", "http://localhost:8080"],
@@ -58,7 +78,7 @@ app.use(
 );
 
 app.get("/health", (_req, res) => {
-    res.json({ status: "ok", mpvPath: MPV_PATH, playbackProtocol: 1 });
+    res.json({ status: "ok", mpvPath: MPV_PATH, playbackProtocol: STREMIO_PLAYBACK_PROTOCOL, bridgeVersion });
 });
 
 const CONFIG_DIR = path.resolve(process.env.STREMIO_MPV_CONFIG_DIR || path.resolve(__dirname, "..", ".config"));
@@ -84,7 +104,11 @@ const AUTO_FETCH_DEDUPE_MAX_ENTRIES = 500;
 const AUTO_FETCH_CONTEXT_TTL_MS = 6 * 60 * 60 * 1000;
 const AUTO_FETCH_CONTEXT_MAX_ENTRIES = 100;
 const autoFetchEpisodeDedupe = new Map();
-const releaseCheckCache = new Map();
+const releaseMetadata = createStremioMetadataResolver({
+    request: (url) => httpGetWithRetry(url, { maxRetries: 1, delayMs: 1000, timeoutMs: 15000 }),
+    ttlMs: RELEASE_CHECK_TTL_MS,
+    maxEntries: AUTO_FETCH_DEDUPE_MAX_ENTRIES,
+});
 
 function normalizeAutoFetchIdentity(imdbId, name) {
     if (typeof imdbId === "string" && imdbId.trim().length > 0) {
@@ -177,7 +201,7 @@ function releaseAutoFetchEpisodeKey(key) {
 
 function resetAutoFetchDedupeForTests() {
     autoFetchEpisodeDedupe.clear();
-    releaseCheckCache.clear();
+    releaseMetadata.clear();
 }
 
 function isPlainObject(value) {
@@ -375,6 +399,7 @@ function buildAutoFetchedPlaybackContext(sourceContext, item) {
         videoId,
         name: readNonEmptyString(sourceContext.name),
         nameSource: sourceContext.nameSource,
+        metadataOrigin: sourceContext.metadataOrigin,
         mappingVerified: sourceContext.mappingVerified,
         episodeTitle: readNonEmptyString(item.title),
         type: readNonEmptyString(sourceContext.type) ?? "series",
@@ -752,6 +777,25 @@ function getExistingStremioAuth() {
     }
 }
 
+function playbackDiagnostics(session) {
+    const sessionId = diagnosticSessionId(session?.sessionId);
+    if (!sessionId || !["active", "pending", "ended", "failed"].includes(session?.status)) return null;
+    const tokens = getExistingStremioAuth();
+    let authorization = "unbound";
+    if (tokens?.sessionId === sessionId) {
+        if (tokens.revoked === true) authorization = "revoked";
+        else if (tokens.authKey && session.authGeneration && tokens.generation === session.authGeneration)
+            authorization = "bound";
+    }
+    return {
+        diagnosticId: diagnosticSessionId(session.diagnosticId),
+        status: session.status,
+        authorization,
+        userscriptVersion: diagnosticVersion(session.userscriptVersion),
+        ...diagnosticMetadata(session.entries?.[session.selectedPathHash]),
+    };
+}
+
 function getPlaylistHistoryAuth(session) {
     if (session?.status !== "active" || session.playlistHistoryMode !== "unwatched") return null;
     const tokens = getExistingStremioAuth();
@@ -925,6 +969,9 @@ function sanitizeStremioContext(context) {
         sanitized.episodesInSeason = null;
     }
     if (context.nameSource === "metadata-by-id") sanitized.nameSource = context.nameSource;
+    if (sanitized.nameSource && (context.metadataOrigin === "cinemeta" || context.metadataOrigin === "addon")) {
+        sanitized.metadataOrigin = context.metadataOrigin;
+    }
     if (context.mappingVerified === true) sanitized.mappingVerified = true;
 
     sanitized.savedAt = new Date().toISOString();
@@ -1119,12 +1166,27 @@ function getCatalogVideoIds(context, entries) {
     const ids = context?.catalogVideoIds;
     if (!Array.isArray(ids)) return null;
     const videoId = Object.values(entries).find((entry) => entry?.videoId && ids.includes(entry.videoId))?.videoId;
-    return verifyCatalogVideoIds(ids, videoId);
+    return videoId ? verifyCatalogVideoIds(ids, videoId) : null;
 }
 
 app.post("/play", (req, res) => {
-    const { playlist, urls, contentTitle, args, stremioAuth, stremioProfileId, stremioProfileMonitor, stremioContext } =
-        req.body;
+    const {
+        playlist,
+        urls,
+        contentTitle,
+        args,
+        stremioAuth,
+        stremioProfileId,
+        stremioProfileMonitor,
+        stremioContext,
+        playbackProtocol,
+        userscriptVersion,
+    } = req.body;
+    if (playbackProtocol !== undefined && playbackProtocol !== STREMIO_PLAYBACK_PROTOCOL) {
+        return res
+            .status(409)
+            .json({ error: "Incompatible playback protocol", playbackProtocol: STREMIO_PLAYBACK_PROTOCOL });
+    }
     const items = playlist || (Array.isArray(urls) ? urls.map((u) => ({ url: u, title: contentTitle })) : []);
 
     if (
@@ -1143,7 +1205,7 @@ app.post("/play", (req, res) => {
     }
 
     console.log(`[MPV Bridge] Opening ${items.length} item(s) in MPV...`);
-    items.forEach((item, i) => {
+    items.forEach((item) => {
         let displayTitle = item.title;
 
         if (displayTitle?.includes("%")) {
@@ -1161,10 +1223,10 @@ app.post("/play", (req, res) => {
             }
         }
         item.title = displayTitle; // Save it back so the M3U gets the clean title
-        console.log(`  [${i + 1}] ${displayTitle}`);
     });
 
     const sessionId = crypto.randomUUID();
+    const diagnosticId = crypto.randomUUID();
     try {
         const mpvArgs = ["--force-window=immediate", "--keep-open=yes"];
 
@@ -1192,13 +1254,15 @@ app.post("/play", (req, res) => {
         delete existing.autoFetchedPlaybackContexts;
         const entries = getSessionContexts(stremioContext, items);
         existing.stremioPlayback = {
-            version: 1,
+            version: STREMIO_PLAYBACK_PROTOCOL,
             sessionId,
+            diagnosticId,
             status: "pending",
             selectedPathHash: hashAutoFetchedPlaybackIdentifier(items[0].url),
             entries,
             catalogVideoIds: getCatalogVideoIds(stremioContext, entries),
             playlistHistoryMode: req.body.playlistHistoryMode === "unwatched" ? "unwatched" : "sequential",
+            userscriptVersion: diagnosticVersion(userscriptVersion),
         };
         try {
             writeConfig(existing);
@@ -1298,7 +1362,7 @@ app.post("/play", (req, res) => {
                 authGeneration,
             });
             profileBound = activated && status === "active" && Boolean(profileScope);
-            console.log(`[MPV Bridge] /play session ${sessionId}: ${status}`);
+            console.log("[MPV Bridge] /play", JSON.stringify(playbackDiagnostics(readConfig().stremioPlayback)));
         } catch {
             // Pending sessions are never used by sync or auto-fetch.
             console.warn(`[MPV Bridge] Could not activate playback session ${sessionId}`);
@@ -1309,6 +1373,7 @@ app.post("/play", (req, res) => {
             message: `Opening ${items.length} item(s) in MPV`,
             pid: mpvProcess.pid,
             sessionId,
+            diagnosticId,
             profileBound,
         });
     } catch (error) {
@@ -1330,16 +1395,13 @@ async function httpGetWithRetry(url, { maxRetries = 2, delayMs = 1000, timeoutMs
             await new Promise((r) => setTimeout(r, delayMs));
         }
 
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
         try {
-            const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), timeoutMs);
-
             const response = await fetch(url, {
                 signal: controller.signal,
                 headers: { Accept: "application/json" },
             });
-
-            clearTimeout(timer);
 
             if (response.status !== 200) {
                 console.log(`[MPV Bridge] Addon metadata returned HTTP ${response.status}`);
@@ -1353,6 +1415,8 @@ async function httpGetWithRetry(url, { maxRetries = 2, delayMs = 1000, timeoutMs
             if (attempt === maxRetries) {
                 return null;
             }
+        } finally {
+            clearTimeout(timer);
         }
     }
     return null;
@@ -1494,26 +1558,15 @@ function readVideoReleaseStatus(video, now = Date.now()) {
     return explicitStatus;
 }
 
-function readSeriesMetaEpisode(video, now = Date.now()) {
-    if (!isPlainObject(video) || typeof video.id !== "string") {
-        return null;
-    }
-
-    const match = video.id.match(/:(\d+):(\d+)$/);
-    if (!match) {
-        return null;
-    }
+function readSeriesMetaEpisode(video, roots, now = Date.now()) {
+    const position = roots.map((root) => parseSeriesVideoPosition(video?.id, root)).find(Boolean);
+    if (!position) return null;
 
     return {
-        season: Number.parseInt(match[1], 10),
-        episode: Number.parseInt(match[2], 10),
+        ...position,
         title: readNonEmptyString(video.title),
         releaseStatus: readVideoReleaseStatus(video, now),
     };
-}
-
-function buildSeriesMetaCacheKey(provider, seriesMetaId) {
-    return `${readNonEmptyString(provider.url) ?? "unknown"}|${readNonEmptyString(provider.id) ?? "unknown"}|${seriesMetaId}`;
 }
 
 function buildReleaseMetaCandidateIds(imdbId, sourceContext = {}) {
@@ -1538,57 +1591,27 @@ function buildReleaseMetaCandidateIds(imdbId, sourceContext = {}) {
     return candidateIds;
 }
 
-function pruneReleaseCheckCache(now = Date.now()) {
-    for (const [key, entry] of releaseCheckCache) {
-        if (entry.expiresAt <= now) {
-            releaseCheckCache.delete(key);
-        }
-    }
-
-    while (releaseCheckCache.size > AUTO_FETCH_DEDUPE_MAX_ENTRIES) {
-        const oldestKey = releaseCheckCache.keys().next().value;
-        if (!oldestKey) {
-            return;
-        }
-        releaseCheckCache.delete(oldestKey);
-    }
-}
-
 /**
  * Fetch series metadata (episode list) from a provider.
  * Returns array of { season, episode, title, releaseStatus } or empty array.
  */
-async function fetchSeriesMeta(provider, seriesMetaId, now = Date.now()) {
+async function fetchSeriesMeta(provider, seriesMetaId, now = Date.now(), verifiedAliases = []) {
     const baseUrl = readNonEmptyString(provider.url);
-    if (!baseUrl) {
-        return [];
-    }
-
-    const cacheKey = buildSeriesMetaCacheKey(provider, seriesMetaId);
-    const cachedMeta = releaseCheckCache.get(cacheKey);
-    if (cachedMeta && cachedMeta.expiresAt > now) {
-        return cachedMeta.episodes;
-    }
-
-    const url = `${baseUrl}/meta/series/${seriesMetaId}.json`;
-    const data = await httpGetWithRetry(url, { maxRetries: 1, delayMs: 1000, timeoutMs: 15000 });
-
-    if (!Array.isArray(data?.meta?.videos)) {
-        releaseCheckCache.set(cacheKey, { episodes: [], expiresAt: now + RELEASE_CHECK_TTL_MS });
-        pruneReleaseCheckCache(now);
-        return [];
-    }
-
-    const episodes = data.meta.videos.map((video) => readSeriesMetaEpisode(video, now)).filter((ep) => ep !== null);
-
-    releaseCheckCache.set(cacheKey, { episodes, expiresAt: now + RELEASE_CHECK_TTL_MS });
-    pruneReleaseCheckCache(now);
-    return episodes;
+    if (!baseUrl) return [];
+    const result = await releaseMetadata.read({
+        baseUrl,
+        id: seriesMetaId,
+        type: "series",
+        allowInferredCatalog: true,
+        aliases: verifiedAliases.filter((id) => id !== seriesMetaId),
+    });
+    const roots = [seriesMetaId, ...verifiedAliases];
+    return (result.meta?.videos ?? []).map((video) => readSeriesMetaEpisode(video, roots, now)).filter(Boolean);
 }
 
-async function fetchSeriesMetaForCandidates(provider, candidateIds, now = Date.now()) {
+async function fetchSeriesMetaForCandidates(provider, candidateIds, verifiedAliases, now = Date.now()) {
     for (const candidateId of candidateIds) {
-        const episodes = await fetchSeriesMeta(provider, candidateId, now);
+        const episodes = await fetchSeriesMeta(provider, candidateId, now, verifiedAliases);
         if (episodes.length > 0) {
             return { episodes, candidateId };
         }
@@ -1597,9 +1620,9 @@ async function fetchSeriesMetaForCandidates(provider, candidateIds, now = Date.n
     return { episodes: [], candidateId: null };
 }
 
-async function findConfirmedEpisodeReleaseStatus(provider, candidateIds, target, now = Date.now()) {
+async function findConfirmedEpisodeReleaseStatus(provider, candidateIds, target, now, verifiedAliases) {
     for (const candidateId of candidateIds) {
-        const episodes = await fetchSeriesMeta(provider, candidateId, now);
+        const episodes = await fetchSeriesMeta(provider, candidateId, now, verifiedAliases);
         const matchingEpisode = episodes.find(
             (episode) => episode.season === target.season && episode.episode === target.episode,
         );
@@ -1649,19 +1672,32 @@ function getReleaseCheckProviderOrder(enabledProviders) {
 
 async function checkEpisodeReleaseStatus(enabledProviders, imdbId, target, now = Date.now(), sourceContext = {}) {
     const candidateIds = buildReleaseMetaCandidateIds(imdbId, sourceContext);
+    const verifiedAliases = getVerifiedReleaseAliases(sourceContext, candidateIds);
     for (const provider of getReleaseCheckProviderOrder(enabledProviders)) {
-        const releaseCheck = await findConfirmedEpisodeReleaseStatus(provider, candidateIds, target, now);
+        const releaseCheck = await findConfirmedEpisodeReleaseStatus(
+            provider,
+            candidateIds,
+            target,
+            now,
+            verifiedAliases,
+        );
         if (releaseCheck.status === "unknown") {
             continue;
         }
 
         return {
             status: releaseCheck.status,
-            source: `${provider.name || provider.id || provider.url} meta ${releaseCheck.candidateId}`,
+            source: `${provider.name || provider.id || "addon"} meta ${releaseCheck.candidateId}`,
         };
     }
 
     return { status: "unknown", source: null };
+}
+
+function getVerifiedReleaseAliases(context, candidateIds) {
+    return context.sessionId && context.mappingVerified && context.catalogVideoIds?.includes(context.videoId)
+        ? candidateIds
+        : [];
 }
 
 /**
@@ -1934,6 +1970,7 @@ async function collectNextEpisodes(
     }
 
     const releaseMetaCandidateIds = buildReleaseMetaCandidateIds(imdbId, releaseMetaContext);
+    const verifiedAliases = getVerifiedReleaseAliases(releaseMetaContext, releaseMetaCandidateIds);
 
     // Get current MPV playlist to skip already-present episodes
     const currentPlaylist = currentPlaylistOverride ?? (await getMpvPlaylist());
@@ -1968,7 +2005,11 @@ async function collectNextEpisodes(
     // Try to discover episodes from provider metadata
     let discoveredEpisodes = [];
     for (const p of enabledProviders) {
-        const { episodes, candidateId } = await fetchSeriesMetaForCandidates(p, releaseMetaCandidateIds);
+        const { episodes, candidateId } = await fetchSeriesMetaForCandidates(
+            p,
+            releaseMetaCandidateIds,
+            verifiedAliases,
+        );
         if (episodes.length > 0) {
             discoveredEpisodes = episodes;
             console.log(
@@ -1982,7 +2023,7 @@ async function collectNextEpisodes(
     if (discoveredEpisodes.length === 0 && history?.videoIds) {
         discoveredEpisodes = history.videoIds
             .filter((id) => id.startsWith(`${imdbId}:`))
-            .map((id) => readSeriesMetaEpisode({ id }))
+            .map((id) => readSeriesMetaEpisode({ id }, [imdbId]))
             .filter(Boolean);
     }
     if (discoveredEpisodes.length === 0) {
@@ -2208,7 +2249,7 @@ app.post("/auto-fetch", async (req, res) => {
     }
 
     const config = mergeAutoFetchRequestConfig(savedConfig, body);
-    const { imdbId, name, season, episode } = body;
+    const { imdbId, season, episode } = body;
     const session = savedConfig.stremioPlayback;
     let binding = null;
     let entry = null;
@@ -2238,6 +2279,7 @@ app.post("/auto-fetch", async (req, res) => {
     ) {
         binding = { sessionId: null, pid: body.mpvPid, pathHash: body.pathHash };
     }
+    const name = entry?.nameSource === "metadata-by-id" ? (entry.name ?? body.name) : body.name;
     const sourceStremioContext = {
         ...entry,
         libraryItemId: entry?.libraryItemId ?? readNonEmptyString(body.libraryItemId) ?? imdbId,
@@ -2249,7 +2291,16 @@ app.post("/auto-fetch", async (req, res) => {
         ...(session ? { sessionId: session.sessionId, catalogVideoIds: session.catalogVideoIds } : {}),
     };
 
-    console.log(`[MPV Bridge] Auto-fetch: ${name} S${season}E${episode} (+${extraEpisodes} episodes)`);
+    console.log(
+        "[MPV Bridge] /auto-fetch",
+        JSON.stringify({
+            diagnosticId: diagnosticSessionId(session?.diagnosticId),
+            videoId: diagnosticMediaId(entry?.videoId ?? body.videoId),
+            season,
+            episode,
+            extraEpisodes,
+        }),
+    );
 
     let history = null;
     if (session?.playlistHistoryMode === "unwatched") {

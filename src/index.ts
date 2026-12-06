@@ -4,6 +4,7 @@
  * Connects MPV Media Player directly to Discord Rich Presence
  */
 
+import { STREMIO_PLAYBACK_PROTOCOL } from "../stremio-mpv-bridge/shared/stremio-protocol";
 import { ConsoleRepl, createEpisodeContext } from "./console";
 import { getAnimeCacheFilePath, getProviderName, reloadProvider } from "./core/anime";
 import { checkAndTriggerAutoFetch } from "./core/auto-fetch";
@@ -36,6 +37,7 @@ let lastMalDiagnosticKey: string | null = null; // Avoid repeating MAL diagnosti
 let lastMalSyncSuccessKey: string | null = null; // Avoid repeated MAL success logs
 let stopPromise: Promise<void> | null = null;
 const SHUTDOWN_DEADLINE_MS = 6_000;
+const { version: rpcVersion } = require("../package.json") as { version: string };
 
 async function clearPlaybackSession(reason: "disconnect" | "no-media"): Promise<void> {
     if (reason === "no-media" || !mpv.getConnectionStatus()) {
@@ -300,6 +302,7 @@ async function start(): Promise<void> {
 
     // Filename parser
     console.log("[Main] Parser: PTT (native TypeScript)");
+    console.log(`[Main] RPC ${rpcVersion} | Stremio playback protocol ${STREMIO_PLAYBACK_PROTOCOL}`);
 
     // Show metadata provider
     console.log(`[Main] Metadata provider: ${getProviderName()}`);

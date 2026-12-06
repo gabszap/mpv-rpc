@@ -59,10 +59,9 @@ function isCommitRelevant(changedFiles, releaseScope, bridgePathPrefix) {
         return changedFiles.some((filePath) => filePath.startsWith(bridgePathPrefix));
     }
 
+    const rpcSharedModule = /^shared\/stremio-(?:watched|metadata|protocol)\.(?:js|d\.ts)$/;
     return changedFiles.some((filePath) =>
-        !filePath.startsWith(bridgePathPrefix) ||
-        filePath === `${bridgePathPrefix}shared/stremio-watched.js` ||
-        filePath === `${bridgePathPrefix}shared/stremio-watched.d.ts`,
+        !filePath.startsWith(bridgePathPrefix) || rpcSharedModule.test(filePath.slice(bridgePathPrefix.length)),
     );
 }
 

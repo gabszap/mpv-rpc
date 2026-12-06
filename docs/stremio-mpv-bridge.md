@@ -337,6 +337,8 @@ Stremio Sync verifies that the key from the active Stremio Web profile belongs t
 
 On a normal exit or an OS shutdown signal, the RPC gives the Stremio queue up to four seconds to finish. If the network stalls, it cancels the active request and reports that the last update could not be confirmed.
 
+For a title or episode mismatch, open `http://127.0.0.1:9632/diagnostics` while the item is open in MPV. The report gives the bridge and userscript versions, playback protocol, selected item IDs, authorization state, title source and an ID for matching the logs. The RPC prints its own version on startup. With `DEBUG=true`, `.anime_cache/stremio_sync_log.txt` reports the verified identity and title source with the same diagnostic ID. Use the installed Stremio Web version from its About screen when reporting compatibility issues.
+
 > [!IMPORTANT]
 > If you’re looking for playback tracking and integrations (Discord/metadata/MAL), that belongs in the MPV-RPC app, not in this bridge.
 
@@ -709,6 +711,8 @@ Defina `STREMIO_HISTORY=true` junto com `STREMIO_SYNC=true` para conciliar o his
 O Stremio Sync verifica se a chave do perfil ativo do Stremio Web corresponde ao perfil que abriu o item. Depois de atualizar o bridge e o userscript, abra o item novamente para vincular o perfil. A aba monitorada revoga a autorização da reprodução ao detectar troca de perfil ou logout. A reprodução local e o AutoFetch continuam disponíveis quando a sincronização da biblioteca estiver suspensa.
 
 No encerramento normal ou por sinal do sistema, o RPC dá até quatro segundos para a fila do Stremio terminar. Se a rede travar, o RPC cancela a requisição ativa e informa que a última gravação ficou sem confirmação.
+
+Se o título ou episódio divergir, abra `http://127.0.0.1:9632/diagnostics` enquanto o item estiver no MPV. O relatório mostra as versões do bridge e do userscript, o protocolo, os IDs do item selecionado, o estado da autorização, a origem do título e um ID para cruzar os logs. O RPC exibe a própria versão ao iniciar. Com `DEBUG=true`, `.anime_cache/stremio_sync_log.txt` registra a identidade verificada e a origem do título com o mesmo ID de diagnóstico. Use a versão da tela Sobre do Stremio Web ao reportar incompatibilidades.
 
 > [!IMPORTANT]
 > Se você busca acompanhamento da reprodução e integrações (Discord/metadados/MAL), isso deve ficar no app MPV-RPC, não neste bridge.

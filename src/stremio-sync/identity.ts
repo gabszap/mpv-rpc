@@ -433,7 +433,10 @@ export function getCanonicalStremioIdentity(
             ? (observedTitle ?? (doesContextNameExactlyMatchPlayback(context, data) ? context.name : null))
             : context.name;
     return {
-        context: name === context.name ? context : { ...context, name },
+        context:
+            name === context.name
+                ? context
+                : { ...context, name, nameSource: name ? "verified-playback" : undefined, metadataOrigin: undefined },
         season: canonicalPosition.season,
         episode: canonicalPosition.episode,
         videoId,

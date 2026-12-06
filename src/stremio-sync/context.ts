@@ -1,6 +1,7 @@
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { STREMIO_PLAYBACK_PROTOCOL, diagnosticSessionId } from "../../stremio-mpv-bridge/shared/stremio-protocol";
 import type { MpvData } from "../integrations/mpv";
 import { getCurrentEpisodePosition, hasIndependentPlaybackIdMatch, isPlaybackContextMatchingData } from "./identity";
 
@@ -10,9 +11,11 @@ export type StremioPlaybackContext = {
     imdbId: string | null;
     videoId: string | null;
     name: string | null;
-    nameSource?: "metadata-by-id";
+    nameSource?: "metadata-by-id" | "verified-playback";
+    metadataOrigin?: "cinemeta" | "addon";
     mappingVerified?: boolean;
     sessionId?: string;
+    diagnosticId?: string;
     accountId?: string | null;
     profileScope?: string | null;
     authGeneration?: string | null;
@@ -186,6 +189,10 @@ function parseStremioPlaybackContextMeta(meta: Record<string, unknown>): Stremio
         videoId: rawVideoId,
         name: readString(meta.name),
         ...(meta.nameSource === "metadata-by-id" ? { nameSource: meta.nameSource } : {}),
+        ...(meta.nameSource === "metadata-by-id" &&
+        (meta.metadataOrigin === "cinemeta" || meta.metadataOrigin === "addon")
+            ? { metadataOrigin: meta.metadataOrigin }
+            : {}),
         ...(meta.mappingVerified === true ? { mappingVerified: true } : {}),
         type,
         season,
@@ -378,7 +385,7 @@ function readActiveSessionContext(
 ): StremioPlaybackContext | null {
     if (
         !isPlainObject(session) ||
-        session.version !== 1 ||
+        session.version !== STREMIO_PLAYBACK_PROTOCOL ||
         session.status !== "active" ||
         !data?.mpvPid ||
         session.pid !== data.mpvPid ||
@@ -399,6 +406,7 @@ function readActiveSessionContext(
     return {
         ...context,
         sessionId,
+        diagnosticId: diagnosticSessionId(session.diagnosticId),
         pathHash,
         selectedForPlayback: session.selectedPathHash === pathHash,
         accountId: readString(session.accountId),

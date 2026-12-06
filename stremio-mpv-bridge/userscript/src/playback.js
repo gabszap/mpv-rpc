@@ -1,6 +1,11 @@
 // Click handler that resolves streams for the current content and sends them to MPV.
 
 import { selectFollowingEpisodes } from "../../shared/playlist-selection.js";
+import {
+    CINEMETA_URL,
+    createStremioMetadataResolver,
+    parseSeriesVideoPosition,
+} from "../../shared/stremio-metadata.js";
 import { checkServer, readPlaylistHistory, sendToMPV } from "./bridge-api.js";
 import { createConfigModal } from "./config-modal.js";
 import { log } from "./logging.js";
@@ -11,7 +16,12 @@ import { extractReleaseGroup, findBestStream } from "./stream-selection.js";
 import { notify, showNowPlayingWidget, showToast } from "./toasts.js";
 import { parseCurrentURL } from "./url-parser.js";
 
-const CINEMETA_URL = "https://v3-cinemeta.strem.io";
+const metadata = createStremioMetadataResolver({
+    request: async (url) => {
+        const response = await gmRequest(url, 3000);
+        return response.kind === "response" && response.status === 200 ? JSON.parse(response.body) : null;
+    },
+});
 let playbackRequest = null;
 
 // ==================== MAIN LOGIC ====================
@@ -65,7 +75,7 @@ export async function handleMPVClick(e) {
                   : `Batch | Extra: ${settings.extraEpisodes}`;
         notify(`Mode: ${modeText}`, "info");
 
-        const meta = await resolveRouteMetadata(content, activeProviders, limit, isCurrent);
+        const meta = await resolveRouteMetadata(content, activeProviders, limit, isCurrent, navigation.signal);
         if (!isCurrent()) return;
         let watched = null;
         if (content.playlistHistoryMode === "unwatched" && limit > 0) {
@@ -98,41 +108,35 @@ export async function handleMPVClick(e) {
     }
 }
 
-async function fetchSeriesMeta(baseUrl, id, videoId) {
-    const response = await gmRequest(`${baseUrl}/meta/series/${id}.json`, 3000);
-    if (response.kind !== "response" || response.status !== 200) return null;
-    try {
-        const { meta } = JSON.parse(response.body);
-        if (meta?.id !== id || meta.type !== "series" || !Array.isArray(meta.videos)) return null;
-        if (!meta.videos.some((video) => video?.id === videoId)) return null;
-        return meta;
-    } catch {
-        return null;
-    }
-}
-
-async function resolveRouteMetadata(content, providers, limit, isCurrent) {
+async function resolveRouteMetadata(content, providers, limit, isCurrent, signal) {
     const { seriesId, streamId, imdbId, videoId } = content;
+    const read = (baseUrl, id) => metadata.read({ baseUrl, id, type: "series", videoId, signal });
     const readNativeMeta = async () => {
         for (const provider of providers) {
             if (!isCurrent()) return null;
-            const meta = await fetchSeriesMeta(provider.url, seriesId, videoId);
-            if (meta) return meta;
+            const result = await read(provider.url, seriesId);
+            if (result.status === "verified") return result;
         }
         return null;
     };
-    const [nativeMeta, streamMeta] = await Promise.all([
+    const [native, stream] = await Promise.all([
         seriesId !== streamId || !imdbId ? readNativeMeta() : null,
-        imdbId && (seriesId === streamId || limit > 0) ? fetchSeriesMeta(CINEMETA_URL, imdbId, videoId) : null,
+        imdbId && (seriesId === streamId || limit > 0) ? read(CINEMETA_URL, imdbId) : null,
     ]);
+    if (!isCurrent()) return [];
+    const streamMeta = stream?.status === "verified" ? stream.meta : null;
+    const fallback = !streamMeta && imdbId && seriesId === streamId ? await readNativeMeta() : null;
+    if (!isCurrent()) return [];
+    const nativeMeta = native?.meta ?? fallback?.meta;
     // The IMDb series can be an aggregate across multiple anime entries.
     const titleMeta = nativeMeta ?? (seriesId === streamId ? streamMeta : null);
     if (typeof titleMeta?.name === "string" && titleMeta.name.trim()) {
         content.name = titleMeta.name.trim();
         content.nameSource = "metadata-by-id";
+        content.metadataOrigin = nativeMeta ? "addon" : "cinemeta";
     }
     content.mappingVerified = Boolean(nativeMeta && seriesId !== streamId);
-    if (nativeMeta) content.catalogVideoIds = nativeMeta.videos.map((video) => video?.id);
+    if (native?.meta) content.catalogVideoIds = native.meta.videos.map((video) => video?.id);
     const videos = (nativeMeta ?? streamMeta)?.videos ?? [];
     for (const video of videos) {
         if (video?.id === videoId && typeof video.title === "string") {
@@ -140,20 +144,8 @@ async function resolveRouteMetadata(content, providers, limit, isCurrent) {
         }
     }
     return videos.flatMap((video) => {
-        if (typeof video?.id !== "string" || !video.id.startsWith(`${streamId}:`)) return [];
-        const position = video.id
-            .slice(streamId.length + 1)
-            .split(":")
-            .map(Number);
-        if (position.length === 1 && streamId.startsWith("kitsu:")) position.unshift(1);
-        const [season, episode] = position;
-        return position.length === 2 &&
-            season > 0 &&
-            episode > 0 &&
-            Number.isSafeInteger(season) &&
-            Number.isSafeInteger(episode)
-            ? [{ season, episode, title: video.title }]
-            : [];
+        const position = parseSeriesVideoPosition(video?.id, streamId);
+        return position?.season > 0 ? [{ ...position, title: video.title }] : [];
     });
 }
 

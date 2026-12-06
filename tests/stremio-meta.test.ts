@@ -49,6 +49,7 @@ describe("fetchVideoIds", () => {
             data: {
                 meta: {
                     videos: [
+                        { id: "tt1:0:0", title: "Special" },
                         { id: "tt1:1:1", title: "Ep 1", season: 1, episode: 1 },
                         { id: "tt1:1:2", title: "Ep 2", season: 1, episode: 2 },
                     ],
@@ -57,7 +58,7 @@ describe("fetchVideoIds", () => {
         });
 
         const result = await fetchVideoIds("tt1");
-        expect(result).toEqual(["tt1:1:1", "tt1:1:2"]);
+        expect(result).toEqual(["tt1:0:0", "tt1:1:1", "tt1:1:2"]);
     });
 
     it("returns null for non-tt imdbId", async () => {

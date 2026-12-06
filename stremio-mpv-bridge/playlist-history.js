@@ -1,7 +1,12 @@
 const { alignWatched } = require("./shared/stremio-watched");
+const {
+    CINEMETA_URL,
+    readStremioMetadata,
+    stremioMetadataUrl,
+    verifyCatalogVideoIds,
+} = require("./shared/stremio-metadata");
 
 const STREMIO_API = "https://api.strem.io/api";
-const CINEMETA = "https://v3-cinemeta.strem.io";
 const VIDEO_ID = /^(tt\d+):\d+:\d+$/;
 
 function hasBoundCredentials(profile) {
@@ -14,24 +19,18 @@ function hasBoundCredentials(profile) {
     );
 }
 
-function verifyCatalogVideoIds(ids, videoId) {
-    if (
-        !Array.isArray(ids) ||
-        ids.length > 10_000 ||
-        !ids.every((id) => typeof id === "string" && id.length > 0 && id.length <= 128) ||
-        new Set(ids).size !== ids.length ||
-        !ids.includes(videoId)
-    )
-        return null;
-    return ids;
-}
-
 async function getCatalog(target, signal) {
     const { libraryItemId, videoId } = target;
-    const response = await fetch(`${CINEMETA}/meta/series/${libraryItemId}.json`, { signal });
+    const url = stremioMetadataUrl(CINEMETA_URL, "series", libraryItemId);
+    if (!url) return null;
+    const response = await fetch(url, { signal });
     if (!response.ok) return null;
-    const { meta } = await response.json();
-    if (meta?.id !== libraryItemId || meta.type !== "series" || !Array.isArray(meta.videos)) return null;
+    const { status, meta } = readStremioMetadata(await response.json(), {
+        type: "series",
+        id: libraryItemId,
+        videoId,
+    });
+    if (status !== "verified") return null;
     return verifyCatalogVideoIds(
         meta.videos.map((video) => video?.id),
         videoId,
@@ -100,4 +99,4 @@ async function readPlaylistHistory(profile, target) {
     }
 }
 
-module.exports = { readPlaylistHistory, verifyCatalogVideoIds };
+module.exports = { readPlaylistHistory };

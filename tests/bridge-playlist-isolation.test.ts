@@ -83,6 +83,7 @@ it("keeps each initial episode bound to the MPV process when settings are saved"
             season: 6,
             episode: 11,
             type: "series",
+            catalogVideoIds: ["tt9999:6:11"],
         },
     });
     expect(response.status).toBe(200);
@@ -91,7 +92,7 @@ it("keeps each initial episode bound to the MPV process when settings are saved"
     const raw = fs.readFileSync(path.join(tempDir, ".stremio-mpv-config.json"), "utf8");
     expect(raw).not.toContain("signature=private");
     const { stremioPlayback } = JSON.parse(raw);
-    expect(stremioPlayback).toMatchObject({ version: 1, status: "active", pid: 123 });
+    expect(stremioPlayback).toMatchObject({ version: 1, status: "active", pid: 123, catalogVideoIds: null });
     expect(stremioPlayback.entries[stremioPlayback.selectedPathHash]).toMatchObject({ videoId: "tt2359704:6:11" });
     expect(Object.values(stremioPlayback.entries)).toMatchObject([
         { videoId: "tt2359704:6:11", libraryItemId: "mal:61469" },
@@ -160,4 +161,59 @@ it("revokes only the matching playback's profile and ignores credentials sent by
     const configText = fs.readFileSync(path.join(tempDir, ".stremio-mpv-config.json"), "utf8");
     expect(configText).not.toContain("test-profile-b-token");
     expect(JSON.parse(configText).stremioPlayback.status).toBe("active");
+});
+
+it("reports versions and the selected item's provenance without exposing session credentials", async () => {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing test server address");
+    const base = `http://127.0.0.1:${address.port}`;
+    const payload = {
+        playlist: [{ url: "https://example.test/episode?signature=private-stream", streamId: "tt123" }],
+        playbackProtocol: 1,
+        userscriptVersion: "1.13.0",
+        stremioAuth: "private-auth-key",
+        stremioProfileId: "private-profile-id",
+        stremioContext: {
+            libraryItemId: "tt123",
+            seriesId: "tt123",
+            imdbId: "tt123",
+            videoId: "tt123:1:1",
+            type: "series",
+            name: "Example",
+            nameSource: "metadata-by-id",
+            metadataOrigin: "cinemeta",
+            season: 1,
+            episode: 1,
+        },
+    };
+    const open = (body: typeof payload) =>
+        fetch(`${base}/play`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+        });
+    const starts = spawnMock.mock.calls.length;
+    expect((await open({ ...payload, playbackProtocol: 999 })).status).toBe(409);
+    expect(spawnMock.mock.calls.length).toBe(starts);
+    const launch = await (await open(payload)).json();
+    const diagnostics = await fetch(`${base}/diagnostics`, { headers: { Origin: "https://web.stremio.com" } });
+    expect(diagnostics.headers.get("access-control-allow-origin")).toBeNull();
+    const raw = await diagnostics.text();
+    expect(JSON.parse(raw)).toMatchObject({
+        bridgeVersion: expect.stringMatching(/^\d+\.\d+\.\d+/),
+        playbackProtocol: 1,
+        playback: {
+            diagnosticId: launch.diagnosticId,
+            userscriptVersion: "1.13.0",
+            status: "active",
+            authorization: "bound",
+            libraryItemId: "tt123",
+            videoId: "tt123:1:1",
+            nameSource: "metadata-by-id",
+            metadataOrigin: "cinemeta",
+        },
+    });
+    expect(launch.diagnosticId).toMatch(/^[a-f0-9-]{36}$/);
+    expect(raw).not.toContain(launch.sessionId);
+    expect(raw).not.toMatch(/private-auth-key|private-profile-id|private-stream|Example/);
 });

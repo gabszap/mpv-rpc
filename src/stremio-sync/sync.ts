@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { diagnosticMetadata, diagnosticSessionId } from "../../stremio-mpv-bridge/shared/stremio-protocol";
 import { config, type StremioLibraryCreation } from "../core/config";
 import type { MpvData } from "../integrations/mpv";
 import {
@@ -811,15 +812,11 @@ export async function trySyncStremio(data: MpvData, options: SyncOptions = {}): 
 
     appendSyncLog({
         step: "context",
-        libraryItemId: context.libraryItemId,
         season: context.season,
         episode: context.episode,
-        imdbId: context.imdbId,
-        videoId: context.videoId,
-        name: context.name,
-        nameSource: context.nameSource,
-        sessionId: context.sessionId,
-        profileScope: context.profileScope,
+        ...diagnosticMetadata(context),
+        diagnosticId: diagnosticSessionId(context.diagnosticId),
+        profileBound: Boolean(context.profileScope),
         type: context.type,
     });
 
@@ -890,7 +887,13 @@ export async function trySyncStremio(data: MpvData, options: SyncOptions = {}): 
 
     const authoritativeContext = canonicalIdentity.context;
     const videoId = canonicalIdentity.videoId;
-    appendSyncLog({ step: "video-id", videoId });
+    appendSyncLog({
+        step: "verified-identity",
+        diagnosticId: diagnosticSessionId(authoritativeContext.diagnosticId),
+        ...diagnosticMetadata({ ...authoritativeContext, videoId }),
+        season: canonicalIdentity.season,
+        episode: canonicalIdentity.episode,
+    });
     if (!videoId) {
         return { status: "skipped", reason: "missing-video-id" };
     }

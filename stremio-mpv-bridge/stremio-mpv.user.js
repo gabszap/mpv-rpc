@@ -9,6 +9,7 @@
 // @downloadURL  https://github.com/gabszap/mpv-rpc/raw/refs/heads/main/stremio-mpv-bridge/stremio-mpv.user.js
 // @author       gabszap
 // @match        https://web.stremio.com/*
+// @grant        GM_info
 // @grant        GM_xmlhttpRequest
 // @grant        GM_notification
 // @grant        GM_setValue
@@ -50,6 +51,39 @@
     mod
   ));
 
+  // stremio-mpv-bridge/shared/stremio-protocol.js
+  var require_stremio_protocol = __commonJS({
+    "stremio-mpv-bridge/shared/stremio-protocol.js"(exports, module) {
+      var STREMIO_PLAYBACK_PROTOCOL2 = 1;
+      function diagnosticVersion2(value) {
+        return typeof value === "string" && value.length <= 40 && /^\d+\.\d+\.\d+(?:[-+][a-z0-9.-]+)?$/i.test(value) ? value : void 0;
+      }
+      function diagnosticMediaId(value) {
+        return typeof value === "string" && /^(?:tt\d+|(?:mal|kitsu|anilist|tvdb|tmdb):\d+)(?::\d+(?::\d+)?)?$/i.test(value) && value.length <= 128 ? value : void 0;
+      }
+      function diagnosticSessionId2(value) {
+        return typeof value === "string" && /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(value) ? value : void 0;
+      }
+      function diagnosticMetadata(context) {
+        const nameSource = context?.nameSource;
+        const metadataOrigin = context?.metadataOrigin;
+        return {
+          libraryItemId: diagnosticMediaId(context?.libraryItemId),
+          videoId: diagnosticMediaId(context?.videoId),
+          nameSource: nameSource === "metadata-by-id" || nameSource === "verified-playback" ? nameSource : "unknown",
+          metadataOrigin: nameSource === "metadata-by-id" && (metadataOrigin === "cinemeta" || metadataOrigin === "addon") ? metadataOrigin : void 0
+        };
+      }
+      module.exports = {
+        STREMIO_PLAYBACK_PROTOCOL: STREMIO_PLAYBACK_PROTOCOL2,
+        diagnosticMediaId,
+        diagnosticMetadata,
+        diagnosticSessionId: diagnosticSessionId2,
+        diagnosticVersion: diagnosticVersion2
+      };
+    }
+  });
+
   // stremio-mpv-bridge/shared/playlist-selection.js
   var require_playlist_selection = __commonJS({
     "stremio-mpv-bridge/shared/playlist-selection.js"(exports, module) {
@@ -72,6 +106,112 @@
         return unwatched.slice(0, limit + HISTORY_LOOKAHEAD);
       }
       module.exports = { HISTORY_LOOKAHEAD, selectFollowingEpisodes: selectFollowingEpisodes2 };
+    }
+  });
+
+  // stremio-mpv-bridge/shared/stremio-metadata.js
+  var require_stremio_metadata = __commonJS({
+    "stremio-mpv-bridge/shared/stremio-metadata.js"(exports, module) {
+      var CINEMETA_URL2 = "https://v3-cinemeta.strem.io";
+      var UNAVAILABLE = { status: "unavailable" };
+      var MISMATCH = { status: "mismatch" };
+      function isRecord(value) {
+        return value !== null && typeof value === "object" && !Array.isArray(value);
+      }
+      function stremioMetadataUrl(baseUrl, type, id) {
+        if (type !== "series" && type !== "movie" || !/^[\w.:-]{1,128}$/.test(id ?? "")) return null;
+        const url = URL.parse(baseUrl);
+        if (!url || url.protocol !== "https:" && url.protocol !== "http:") return null;
+        url.pathname = `${url.pathname.replace(/\/+$/, "")}/meta/${type}/${id}.json`;
+        url.hash = "";
+        return url.href;
+      }
+      function parseSeriesVideoPosition2(videoId, seriesId) {
+        if (typeof videoId !== "string") return null;
+        if (seriesId && !videoId.startsWith(`${seriesId}:`)) return null;
+        const suffix = seriesId ? videoId.slice(seriesId.length + 1) : videoId;
+        const kitsu = seriesId?.startsWith("kitsu:") && /^\d+$/.test(suffix);
+        const match = kitsu ? ["", "1", suffix] : (seriesId ? /^(\d+):(\d+)$/ : /:(\d+):(\d+)$/).exec(suffix);
+        if (!match) return null;
+        const season = Number(match[1]);
+        const episode = Number(match[2]);
+        return Number.isSafeInteger(season) && Number.isSafeInteger(episode) && episode > 0 ? { season, episode } : null;
+      }
+      function readStremioMetadata(payload, { id, type, videoId, allowInferredCatalog = false, aliases = [] }) {
+        const meta = payload?.meta;
+        if (!isRecord(meta)) return UNAVAILABLE;
+        const roots = [id, ...aliases];
+        if (meta.id != null && !roots.includes(meta.id) || meta.type != null && meta.type !== type) return MISMATCH;
+        if (meta.id !== id || meta.type !== type) {
+          if (!allowInferredCatalog || type !== "series" || !Array.isArray(meta.videos)) return MISMATCH;
+          const videos = meta.videos.filter(
+            (video) => typeof video?.id === "string" && roots.some((root) => video.id.startsWith(`${root}:`))
+          );
+          return videos.length && (!videoId || videos.some((video) => video.id === videoId)) ? { status: "catalog", meta: { videos } } : MISMATCH;
+        }
+        if (type === "series") {
+          if (!Array.isArray(meta.videos) || meta.videos.length === 0) return UNAVAILABLE;
+          if (videoId && !meta.videos.some((video) => video?.id === videoId)) return MISMATCH;
+        } else if (videoId && (videoId !== id || meta.behaviorHints?.defaultVideoId && meta.behaviorHints.defaultVideoId !== videoId)) {
+          return MISMATCH;
+        }
+        return { status: "verified", meta };
+      }
+      function verifyCatalogVideoIds(ids, videoId) {
+        if (!Array.isArray(ids) || ids.length === 0 || ids.length > 1e4 || !ids.every((id) => typeof id === "string" && id.length > 0 && id.length <= 128) || new Set(ids).size !== ids.length || videoId && !ids.includes(videoId))
+          return null;
+        return ids;
+      }
+      function createStremioMetadataResolver2({
+        request,
+        ttlMs = 10 * 6e4,
+        failureTtlMs = 3e4,
+        maxEntries = 256,
+        now = () => Date.now()
+      }) {
+        const cache = /* @__PURE__ */ new Map();
+        return {
+          clear: () => cache.clear(),
+          async read({ baseUrl, id, type, videoId, allowInferredCatalog, aliases = [], signal }) {
+            const url = stremioMetadataUrl(baseUrl, type, id);
+            if (!url || signal?.aborted) return UNAVAILABLE;
+            const key = JSON.stringify([url, Boolean(allowInferredCatalog), aliases]);
+            const cached = cache.get(key);
+            const fresh = cached?.until > now();
+            const identity = { id, type, allowInferredCatalog, aliases };
+            if (fresh) {
+              const previous = readStremioMetadata(cached.payload, { ...identity, videoId });
+              if (!videoId || previous.status !== "mismatch" || now() - cached.checkedAt < failureTtlMs)
+                return previous;
+            }
+            let payload;
+            try {
+              payload = await request(url, signal);
+            } catch {
+              payload = null;
+            }
+            if (signal?.aborted) return UNAVAILABLE;
+            const result = readStremioMetadata(payload, identity);
+            const usable = result.status === "verified" || result.status === "catalog";
+            const checkedAt = now();
+            cache.delete(key);
+            cache.set(
+              key,
+              !usable && fresh ? { ...cached, checkedAt } : { payload, checkedAt, until: checkedAt + (usable ? ttlMs : failureTtlMs) }
+            );
+            if (cache.size > maxEntries) cache.delete(cache.keys().next().value);
+            return videoId && usable ? readStremioMetadata(payload, { ...identity, videoId }) : result;
+          }
+        };
+      }
+      module.exports = {
+        CINEMETA_URL: CINEMETA_URL2,
+        createStremioMetadataResolver: createStremioMetadataResolver2,
+        parseSeriesVideoPosition: parseSeriesVideoPosition2,
+        readStremioMetadata,
+        stremioMetadataUrl,
+        verifyCatalogVideoIds
+      };
     }
   });
 
@@ -399,6 +539,9 @@
     SERVER_URL: "http://localhost:9632"
   };
 
+  // stremio-mpv-bridge/userscript/src/bridge-api.js
+  var import_stremio_protocol = __toESM(require_stremio_protocol());
+
   // stremio-mpv-bridge/userscript/src/logging.js
   function log(...args) {
     if (GM_getValue("debug", false)) {
@@ -607,6 +750,10 @@
   var PROFILE_MONITOR_KEY = "mpv-rpc-profile-monitor";
   var pendingProfileCheck = null;
   var checkProfileAgain = false;
+  var lastHealthDiagnostic = "";
+  function getUserscriptVersion() {
+    return (0, import_stremio_protocol.diagnosticVersion)(typeof GM_info === "undefined" ? void 0 : GM_info.script?.version);
+  }
   function postProfileStatus(route, data, timeout = 3e3) {
     return new Promise((resolve, reject) => {
       GM_xmlhttpRequest({
@@ -747,6 +894,9 @@
     if (content.nameSource === "metadata-by-id" && getNonEmptyString(content.name)) {
       meta.name = content.name.trim();
       meta.nameSource = content.nameSource;
+      if (content.metadataOrigin === "cinemeta" || content.metadataOrigin === "addon") {
+        meta.metadataOrigin = content.metadataOrigin;
+      }
     }
     if (content.mappingVerified === true) meta.mappingVerified = true;
     if (Array.isArray(content.catalogVideoIds)) meta.catalogVideoIds = content.catalogVideoIds;
@@ -759,7 +909,27 @@
         method: "GET",
         url: `${CONFIG.SERVER_URL}/health`,
         timeout: 5e3,
-        onload: (res) => r(res.status === 200),
+        onload: (res) => {
+          if (res.status !== 200) {
+            lastHealthDiagnostic = "";
+            r(false);
+            return;
+          }
+          try {
+            const health = JSON.parse(res.responseText);
+            const diagnostic = JSON.stringify({
+              userscriptVersion: getUserscriptVersion(),
+              bridgeVersion: (0, import_stremio_protocol.diagnosticVersion)(health?.bridgeVersion),
+              playbackProtocol: Number.isSafeInteger(health?.playbackProtocol) ? health.playbackProtocol : void 0
+            });
+            if (lastHealthDiagnostic !== diagnostic) {
+              lastHealthDiagnostic = diagnostic;
+              log("[Bridge] Versions", diagnostic);
+            }
+          } catch {
+          }
+          r(true);
+        },
         onerror: () => r(false),
         ontimeout: () => r(false)
       })
@@ -800,12 +970,23 @@
           stremioProfileId: profile?.profileId ?? null,
           stremioProfileMonitor: monitorId,
           stremioContext: buildBridgeStremioMeta(title),
-          playlistHistoryMode: title.playlistHistoryMode
+          playlistHistoryMode: title.playlistHistoryMode,
+          playbackProtocol: import_stremio_protocol.STREMIO_PLAYBACK_PROTOCOL,
+          userscriptVersion: getUserscriptVersion()
         }),
         onload: (r) => {
           if (r.status !== 200) {
-            reject(new Error("Server error"));
+            reject(
+              new Error(
+                r.status === 409 ? "Update the bridge and userscript to compatible versions." : "Server error"
+              )
+            );
             return;
+          }
+          try {
+            const diagnosticId = (0, import_stremio_protocol.diagnosticSessionId)(JSON.parse(r.responseText)?.diagnosticId);
+            if (diagnosticId) log("[Bridge] Playback diagnostic ID", diagnosticId);
+          } catch {
           }
           void revokeChangedStremioProfile();
           resolve();
@@ -1115,6 +1296,7 @@
 
   // stremio-mpv-bridge/userscript/src/playback.js
   var import_playlist_selection = __toESM(require_playlist_selection());
+  var import_stremio_metadata = __toESM(require_stremio_metadata());
 
   // stremio-mpv-bridge/userscript/src/stream-fetch.js
   var STREAM_FETCH_TIMEOUT_MS = 3e4;
@@ -1195,7 +1377,12 @@
   }
 
   // stremio-mpv-bridge/userscript/src/playback.js
-  var CINEMETA_URL = "https://v3-cinemeta.strem.io";
+  var metadata = (0, import_stremio_metadata.createStremioMetadataResolver)({
+    request: async (url) => {
+      const response = await gmRequest(url, 3e3);
+      return response.kind === "response" && response.status === 200 ? JSON.parse(response.body) : null;
+    }
+  });
   var playbackRequest = null;
   async function handleMPVClick(e) {
     e.preventDefault();
@@ -1231,7 +1418,7 @@
       content.playlistHistoryMode = settings.playlistHistoryMode;
       const modeText = settings.playlistMode === "all" ? "Load All" : settings.playlistMode === "single" ? "Single" : `Batch | Extra: ${settings.extraEpisodes}`;
       notify(`Mode: ${modeText}`, "info");
-      const meta = await resolveRouteMetadata(content, activeProviders, limit, isCurrent);
+      const meta = await resolveRouteMetadata(content, activeProviders, limit, isCurrent, navigation.signal);
       if (!isCurrent()) return;
       let watched = null;
       if (content.playlistHistoryMode === "unwatched" && limit > 0) {
@@ -1261,39 +1448,34 @@
       }
     }
   }
-  async function fetchSeriesMeta(baseUrl, id, videoId) {
-    const response = await gmRequest(`${baseUrl}/meta/series/${id}.json`, 3e3);
-    if (response.kind !== "response" || response.status !== 200) return null;
-    try {
-      const { meta } = JSON.parse(response.body);
-      if (meta?.id !== id || meta.type !== "series" || !Array.isArray(meta.videos)) return null;
-      if (!meta.videos.some((video) => video?.id === videoId)) return null;
-      return meta;
-    } catch {
-      return null;
-    }
-  }
-  async function resolveRouteMetadata(content, providers, limit, isCurrent) {
+  async function resolveRouteMetadata(content, providers, limit, isCurrent, signal) {
     const { seriesId, streamId, imdbId, videoId } = content;
+    const read = (baseUrl, id) => metadata.read({ baseUrl, id, type: "series", videoId, signal });
     const readNativeMeta = async () => {
       for (const provider of providers) {
         if (!isCurrent()) return null;
-        const meta = await fetchSeriesMeta(provider.url, seriesId, videoId);
-        if (meta) return meta;
+        const result = await read(provider.url, seriesId);
+        if (result.status === "verified") return result;
       }
       return null;
     };
-    const [nativeMeta, streamMeta] = await Promise.all([
+    const [native, stream] = await Promise.all([
       seriesId !== streamId || !imdbId ? readNativeMeta() : null,
-      imdbId && (seriesId === streamId || limit > 0) ? fetchSeriesMeta(CINEMETA_URL, imdbId, videoId) : null
+      imdbId && (seriesId === streamId || limit > 0) ? read(import_stremio_metadata.CINEMETA_URL, imdbId) : null
     ]);
+    if (!isCurrent()) return [];
+    const streamMeta = stream?.status === "verified" ? stream.meta : null;
+    const fallback = !streamMeta && imdbId && seriesId === streamId ? await readNativeMeta() : null;
+    if (!isCurrent()) return [];
+    const nativeMeta = native?.meta ?? fallback?.meta;
     const titleMeta = nativeMeta ?? (seriesId === streamId ? streamMeta : null);
     if (typeof titleMeta?.name === "string" && titleMeta.name.trim()) {
       content.name = titleMeta.name.trim();
       content.nameSource = "metadata-by-id";
+      content.metadataOrigin = nativeMeta ? "addon" : "cinemeta";
     }
     content.mappingVerified = Boolean(nativeMeta && seriesId !== streamId);
-    if (nativeMeta) content.catalogVideoIds = nativeMeta.videos.map((video) => video?.id);
+    if (native?.meta) content.catalogVideoIds = native.meta.videos.map((video) => video?.id);
     const videos = (nativeMeta ?? streamMeta)?.videos ?? [];
     for (const video of videos) {
       if (video?.id === videoId && typeof video.title === "string") {
@@ -1301,11 +1483,8 @@
       }
     }
     return videos.flatMap((video) => {
-      if (typeof video?.id !== "string" || !video.id.startsWith(`${streamId}:`)) return [];
-      const position = video.id.slice(streamId.length + 1).split(":").map(Number);
-      if (position.length === 1 && streamId.startsWith("kitsu:")) position.unshift(1);
-      const [season, episode] = position;
-      return position.length === 2 && season > 0 && episode > 0 && Number.isSafeInteger(season) && Number.isSafeInteger(episode) ? [{ season, episode, title: video.title }] : [];
+      const position = (0, import_stremio_metadata.parseSeriesVideoPosition)(video?.id, streamId);
+      return position?.season > 0 ? [{ ...position, title: video.title }] : [];
     });
   }
   async function collectStreams(content, limit, discoveredEpisodes, isCurrent, watched) {

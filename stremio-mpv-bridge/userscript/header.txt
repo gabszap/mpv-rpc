@@ -9,6 +9,7 @@
 // @downloadURL  https://github.com/gabszap/mpv-rpc/raw/refs/heads/main/stremio-mpv-bridge/stremio-mpv.user.js
 // @author       gabszap
 // @match        https://web.stremio.com/*
+// @grant        GM_info
 // @grant        GM_xmlhttpRequest
 // @grant        GM_notification
 // @grant        GM_setValue
