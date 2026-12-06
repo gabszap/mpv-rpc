@@ -1,9 +1,5 @@
-// Parses the current Stremio Web route into playback content.
+const SERIES_ID = /^(?:tt\d+|[a-z][\w-]*:\d+)$/i;
 
-import { log } from "./logging.js";
-import { scrapeMetadata } from "./page-scraper.js";
-
-// ==================== URL PARSER ====================
 export function isRealImdbId(id) {
     return typeof id === "string" && /^tt\d+$/.test(id);
 }
@@ -13,8 +9,7 @@ export function getRouteText() {
 }
 
 export function isPlayerRoute() {
-    const route = getRouteText();
-    return /(?:^|[#/])player(?:$|[/?#])/.test(route);
+    return /(?:^|[#/])player(?:$|[/?#])/.test(getRouteText());
 }
 
 export function isDetailRoute() {
@@ -22,99 +17,43 @@ export function isDetailRoute() {
 }
 
 export function parseCurrentURL() {
-    const hash = window.location.hash;
-    log("Parsing URL:", `${hash.substring(0, 80)}...`);
+    const path = window.location.hash.split("?")[0];
+    const route = /^#\/detail\/series\/([^/]+)(?:\/([^/]+))?\/?$/.exec(path);
+    if (!route) return null;
 
-    if (hash.includes("/player/") && lastValidContent?.episode) {
-        log("Using saved content (player mode):", lastValidContent);
-        return lastValidContent;
+    let seriesId;
+    let videoId;
+    try {
+        seriesId = decodeURIComponent(route[1]);
+        videoId = route[2] ? decodeURIComponent(route[2]) : null;
+    } catch {
+        return null;
+    }
+    if (!SERIES_ID.test(seriesId)) return null;
+
+    const seasonEpisode = /^(tt\d+|[a-z][\w-]*:\d+):(\d+):(\d+)$/i.exec(videoId ?? "");
+    const kitsuEpisode = /^(kitsu:\d+):(\d+)$/i.exec(videoId ?? "");
+    if (videoId && !seasonEpisode && !kitsuEpisode) return null;
+
+    const streamId = seasonEpisode?.[1] ?? kitsuEpisode?.[1] ?? seriesId;
+    const namespace = (id) => (isRealImdbId(id) ? "imdb" : id.split(":")[0]);
+    if (namespace(seriesId) === namespace(streamId) && seriesId !== streamId) return null;
+
+    const season = seasonEpisode ? Number(seasonEpisode[2]) : kitsuEpisode ? 1 : null;
+    const episode = seasonEpisode ? Number(seasonEpisode[3]) : kitsuEpisode ? Number(kitsuEpisode[2]) : null;
+    if (videoId && (!Number.isSafeInteger(season) || season < 0 || !Number.isSafeInteger(episode) || episode < 1)) {
+        return null;
     }
 
-    const uiMeta = scrapeMetadata();
-    const decodedHash = decodeURIComponent(hash);
-
-    let seriesId = null;
-    const seriesMatch = decodedHash.match(/\/detail\/(?:series|movie)\/([^/]+)/);
-    if (seriesMatch) {
-        seriesId = seriesMatch[1];
-        log("Extracted seriesId:", seriesId);
-    }
-
-    const imdbMatch = decodedHash.match(/(tt\d+):(\d+):(\d+)/);
-    if (imdbMatch) {
-        const videoId = imdbMatch[0];
-        const result = {
-            type: "series",
-            libraryItemId: seriesId || imdbMatch[1],
-            imdbId: imdbMatch[1],
-            seriesId: seriesId || imdbMatch[1],
-            streamId: imdbMatch[1],
-            videoId,
-            name: uiMeta.seriesName,
-            season: parseInt(imdbMatch[2], 10),
-            episode: parseInt(imdbMatch[3], 10),
-        };
-        log("IMDb content found:", result);
-        lastValidContent = result;
-        return result;
-    }
-
-    const kitsuMatch = decodedHash.match(/kitsu[:%]3A(\d+)[:%]3A(\d+)/i) || decodedHash.match(/kitsu:(\d+):(\d+)/i);
-    if (kitsuMatch) {
-        const streamId = `kitsu:${kitsuMatch[1]}`;
-        const result = {
-            type: "series",
-            libraryItemId: seriesId || streamId,
-            imdbId: null,
-            seriesId: seriesId || streamId,
-            streamId,
-            videoId: `${streamId}:${kitsuMatch[2]}`,
-            name: uiMeta.seriesName,
-            episodeTitle: uiMeta.episodeTitle,
-            season: uiMeta.season || 1,
-            episode: uiMeta.episode || parseInt(kitsuMatch[2], 10),
-        };
-        log("Kitsu content found:", result);
-        lastValidContent = result;
-        return result;
-    }
-
-    const genericMatch =
-        decodedHash.match(/(\w+)[:%]3A(\d+)[:%]3A(\d+)[:%]3A(\d+)/i) || decodedHash.match(/(\w+):(\d+):(\d+):(\d+)/i);
-    if (genericMatch) {
-        const streamId = `${genericMatch[1]}:${genericMatch[2]}`;
-        const videoId = `${streamId}:${genericMatch[3]}:${genericMatch[4]}`;
-        const result = {
-            type: "series",
-            libraryItemId: seriesId || streamId,
-            imdbId: isRealImdbId(streamId) ? streamId : null,
-            seriesId: seriesId || streamId,
-            streamId,
-            videoId,
-            name: uiMeta.seriesName,
-            season: parseInt(genericMatch[3], 10),
-            episode: parseInt(genericMatch[4], 10),
-        };
-        log("Generic content found:", result);
-        lastValidContent = result;
-        return result;
-    }
-
-    const imdbIdMatch = decodedHash.match(/(tt\d+)/);
-    if (imdbIdMatch) {
-        return {
-            type: "series",
-            libraryItemId: seriesId || imdbIdMatch[1],
-            imdbId: imdbIdMatch[1],
-            seriesId: seriesId || imdbIdMatch[1],
-            streamId: imdbIdMatch[1],
-            videoId: null,
-            name: uiMeta.seriesName,
-            season: parseInt(decodedHash.match(/season=(\d+)/)?.[1], 10) || uiMeta.season || null,
-            episode: null,
-        };
-    }
-    return lastValidContent || null;
+    return {
+        type: "series",
+        libraryItemId: seriesId,
+        seriesId,
+        imdbId: isRealImdbId(streamId) ? streamId : null,
+        streamId,
+        videoId,
+        season,
+        episode,
+        name: null,
+    };
 }
-
-let lastValidContent = null;

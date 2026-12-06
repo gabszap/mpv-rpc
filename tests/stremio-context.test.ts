@@ -154,7 +154,7 @@ describe("Stremio playback context", () => {
         });
     });
 
-    it("promotes a matching auto-fetched URL context over stale current metadata", async () => {
+    it("uses a matching auto-fetched URL context without rewriting primary metadata", async () => {
         const tempDir = useTempProject();
         const streamUrl = "https://streams.example.test/jjk-s03e08.mkv?token=redacted";
         const urlKey = `url:${crypto.createHash("sha256").update(streamUrl).digest("hex")}`;
@@ -231,7 +231,7 @@ describe("Stremio playback context", () => {
         const persisted = JSON.parse(
             fs.readFileSync(path.join(tempDir, ".config", ".stremio-mpv-config.json"), "utf-8"),
         );
-        expect(persisted.stremioMeta).toMatchObject({ videoId: "tt12343534:3:8", season: 3, episode: 8 });
+        expect(persisted.stremioMeta).toMatchObject({ videoId: "tt12343534:3:7", season: 3, episode: 7 });
         expect(persisted.providers).toEqual([
             { id: "torrentio", name: "Torrentio", url: "https://provider.example", enabled: true },
         ]);
@@ -310,7 +310,7 @@ describe("Stremio playback context", () => {
         expect(persisted.stremioMeta).toMatchObject({ videoId: "tt12343534:3:7", season: 3, episode: 7 });
     });
 
-    it("normalizes a promoted auto-fetched context when videoId lags behind season and episode", async () => {
+    it("ignores an auto-fetched context whose videoId conflicts with its episode", async () => {
         const tempDir = useTempProject();
         const streamUrl = "https://streams.example.test/jjk-s03e09.mkv?token=redacted";
         const urlKey = `url:${crypto.createHash("sha256").update(streamUrl).digest("hex")}`;
@@ -374,12 +374,12 @@ describe("Stremio playback context", () => {
             Date.parse("2026-06-10T10:06:00.000Z"),
         );
 
-        expect(context).toMatchObject({ videoId: "tt12343534:3:9", season: 3, episode: 9 });
+        expect(context).toMatchObject({ videoId: "tt12343534:3:8", season: 3, episode: 8 });
 
         const persisted = JSON.parse(
             fs.readFileSync(path.join(tempDir, ".config", ".stremio-mpv-config.json"), "utf-8"),
         );
-        expect(persisted.stremioMeta).toMatchObject({ videoId: "tt12343534:3:9", season: 3, episode: 9 });
+        expect(persisted.stremioMeta).toMatchObject({ videoId: "tt12343534:3:8", season: 3, episode: 8 });
     });
 
     it("does not promote a title-matched auto-fetched context with a conflicting secure id", async () => {

@@ -58,6 +58,7 @@ async function init() {
     startBridgePolling();
 
     window.addEventListener("keydown", (e) => {
+        if (e.repeat) return;
         if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
         if (e.key.toLowerCase() === settings.mpvShortcut) {
             if (isDetailRoute()) {

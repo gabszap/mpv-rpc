@@ -9,6 +9,9 @@ import { extractReleaseGroup, findBestStream } from "./stream-selection.js";
 import { notify, showNowPlayingWidget, showToast } from "./toasts.js";
 import { parseCurrentURL } from "./url-parser.js";
 
+const CINEMETA_URL = "https://v3-cinemeta.strem.io";
+let playbackRequest = null;
+
 // ==================== MAIN LOGIC ====================
 export async function handleMPVClick(e) {
     e.preventDefault();
@@ -20,20 +23,30 @@ export async function handleMPVClick(e) {
         return;
     }
 
+    const route = window.location.hash;
+    if (playbackRequest?.route === route && !playbackRequest.navigation.signal.aborted) return;
+    playbackRequest?.navigation.abort();
     const btn = document.getElementById("stremio-mpv-btn");
     btn.classList.add("loading");
 
+    const content = parseCurrentURL();
+    const navigation = new AbortController();
+    playbackRequest = { route, navigation };
+    const cancel = () => navigation.abort();
+    window.addEventListener("hashchange", cancel);
+    const isCurrent = () => !navigation.signal.aborted && window.location.hash === route;
+
     try {
+        if (!content?.episode) {
+            showToast("Please select an episode", "error");
+            return;
+        }
         if (!(await checkServer())) {
             showToast("Server offline! (npm start)", "error");
             return;
         }
 
-        const content = parseCurrentURL();
-        if (!content?.episode) {
-            showToast("Please select an episode", "error");
-            return;
-        }
+        if (!isCurrent()) return;
 
         const limit =
             settings.playlistMode === "all" ? 50 : settings.playlistMode === "single" ? 0 : settings.extraEpisodes;
@@ -45,81 +58,92 @@ export async function handleMPVClick(e) {
                   : `Batch | Extra: ${settings.extraEpisodes}`;
         notify(`Mode: ${modeText}`, "info");
 
-        const playlist = await collectStreams(content, limit);
+        const meta = await resolveRouteMetadata(content, activeProviders, limit, isCurrent);
+        if (!isCurrent()) return;
+        const playlist = await collectStreams(content, limit, meta, isCurrent);
+        if (!isCurrent()) return;
 
         if (playlist.length === 0) {
             showToast("No streams found", "error");
             return;
         }
 
-        await sendToMPV(playlist, content);
+        await sendToMPV(playlist, content, isCurrent);
         showToast(`Opening ${playlist.length} item(s) in MPV`, "success");
         showNowPlayingWidget(playlist[0].title || content.name || "Unknown Video");
     } catch (error) {
+        if (!isCurrent()) return;
         log("Error:", error);
         showToast(error.message, "error");
     } finally {
-        btn.classList.remove("loading");
+        window.removeEventListener("hashchange", cancel);
+        if (playbackRequest?.navigation === navigation) {
+            playbackRequest = null;
+            btn.classList.remove("loading");
+        }
     }
 }
 
-async function fetchSeriesMeta(baseUrl, imdbId) {
-    return new Promise((resolve) => {
-        const url = `${baseUrl}/meta/series/${imdbId}.json`;
-        log(`Fetching series meta from: ${url}`);
+async function fetchSeriesMeta(baseUrl, id, videoId) {
+    const response = await gmRequest(`${baseUrl}/meta/series/${id}.json`, 3000);
+    if (response.kind !== "response" || response.status !== 200) return null;
+    try {
+        const { meta } = JSON.parse(response.body);
+        if (meta?.id !== id || meta.type !== "series" || !Array.isArray(meta.videos)) return null;
+        if (!meta.videos.some((video) => video?.id === videoId)) return null;
+        return meta;
+    } catch {
+        return null;
+    }
+}
 
-        GM_xmlhttpRequest({
-            method: "GET",
-            url: url,
-            timeout: 15000,
-            headers: { Accept: "application/json" },
-            onload: (response) => {
-                try {
-                    if (response.status !== 200) {
-                        log(`Series meta fetch returned status ${response.status}`);
-                        resolve([]);
-                        return;
-                    }
-                    const data = JSON.parse(response.responseText);
-                    const meta = data.meta;
-                    if (meta?.videos) {
-                        const episodes = meta.videos
-                            .map((v) => {
-                                const match = v.id.match(/:(\d+):(\d+)$/);
-                                if (match) {
-                                    return {
-                                        season: parseInt(match[1], 10),
-                                        episode: parseInt(match[2], 10),
-                                        title: v.title || null,
-                                    };
-                                }
-                                log("Skipping video entry with unrecognized ID format:", v.id);
-                                return null;
-                            })
-                            .filter((ep) => ep !== null);
-                        log(`Series meta returned ${episodes.length} episodes`);
-                        resolve(episodes);
-                        return;
-                    }
-                    resolve([]);
-                } catch (e) {
-                    log("Failed to parse series meta:", e.message);
-                    resolve([]);
-                }
-            },
-            onerror: () => {
-                log("Series meta request error");
-                resolve([]);
-            },
-            ontimeout: () => {
-                log("Series meta request timeout");
-                resolve([]);
-            },
-        });
+async function resolveRouteMetadata(content, providers, limit, isCurrent) {
+    const { seriesId, streamId, imdbId, videoId } = content;
+    const readNativeMeta = async () => {
+        for (const provider of providers) {
+            if (!isCurrent()) return null;
+            const meta = await fetchSeriesMeta(provider.url, seriesId, videoId);
+            if (meta) return meta;
+        }
+        return null;
+    };
+    const [nativeMeta, streamMeta] = await Promise.all([
+        seriesId !== streamId || !imdbId ? readNativeMeta() : null,
+        imdbId && (seriesId === streamId || limit > 0) ? fetchSeriesMeta(CINEMETA_URL, imdbId, videoId) : null,
+    ]);
+    // The IMDb series can be an aggregate across multiple anime entries.
+    const titleMeta = nativeMeta ?? (seriesId === streamId ? streamMeta : null);
+    if (typeof titleMeta?.name === "string" && titleMeta.name.trim()) {
+        content.name = titleMeta.name.trim();
+        content.nameSource = "metadata-by-id";
+    }
+    content.mappingVerified = Boolean(nativeMeta && seriesId !== streamId);
+    if (nativeMeta) content.catalogVideoIds = nativeMeta.videos.map((video) => video?.id);
+    const videos = (nativeMeta ?? streamMeta)?.videos ?? [];
+    for (const video of videos) {
+        if (video?.id === videoId && typeof video.title === "string") {
+            content.episodeTitle = video.title;
+        }
+    }
+    return videos.flatMap((video) => {
+        if (typeof video?.id !== "string" || !video.id.startsWith(`${streamId}:`)) return [];
+        const position = video.id
+            .slice(streamId.length + 1)
+            .split(":")
+            .map(Number);
+        if (position.length === 1 && streamId.startsWith("kitsu:")) position.unshift(1);
+        const [season, episode] = position;
+        return position.length === 2 &&
+            season > 0 &&
+            episode > 0 &&
+            Number.isSafeInteger(season) &&
+            Number.isSafeInteger(episode)
+            ? [{ season, episode, title: video.title }]
+            : [];
     });
 }
 
-async function collectStreams(content, limit) {
+async function collectStreams(content, limit, discoveredEpisodes, isCurrent) {
     const items = [];
     const seenKeys = new Set();
 
@@ -138,6 +162,7 @@ async function collectStreams(content, limit) {
 
     const fetchWithProviders = async (season, ep) => {
         for (const p of settings.providers) {
+            if (!isCurrent()) return null;
             if (!p.enabled || !p.url) continue;
             log(`Trying ${p.name || p.id} for S${season}E${ep}...`);
             const providerSeriesId = content.streamId || content.imdbId || content.seriesId;
@@ -165,25 +190,10 @@ async function collectStreams(content, limit) {
 
     notify(`Fetching S${content.season}E${content.episode}...`);
     const firstItem = await fetchWithProviders(content.season, content.episode);
-    if (firstItem) addItem(firstItem);
+    if (!firstItem || !isCurrent()) return [];
+    addItem(firstItem);
 
     if (content.type === "series" && limit > 0) {
-        // Try fetching series metadata from providers to discover episodes
-        let discoveredEpisodes = [];
-
-        for (const p of settings.providers) {
-            if (!p.enabled || !p.url) continue;
-            const providerSeriesId = content.streamId || content.imdbId || content.seriesId;
-            if (!providerSeriesId) continue;
-
-            const episodes = await fetchSeriesMeta(p.url, providerSeriesId);
-            if (episodes.length > 0) {
-                discoveredEpisodes = episodes;
-                log(`Discovered ${episodes.length} episodes from ${p.name || p.id} meta`);
-                break;
-            }
-        }
-
         if (discoveredEpisodes.length > 0) {
             const sameSeasonEpisodes = discoveredEpisodes.filter((ep) => ep.season === content.season);
             if (sameSeasonEpisodes.length > 0) {
@@ -224,6 +234,7 @@ async function collectStreams(content, limit) {
             log("No series meta available, falling back to sequential episode increment");
             let failures = 0;
             for (let i = 1; i <= limit; i++) {
+                if (!isCurrent()) return [];
                 const nextEp = content.episode + i;
                 notify(`Fetching S${content.season}E${nextEp}...`);
                 const nextItem = await fetchWithProviders(content.season, nextEp);
@@ -246,7 +257,6 @@ async function collectStreams(content, limit) {
 
 function gmRequest(url, timeoutMs) {
     return new Promise((resolve) => {
-        log(`Fetching streams from: ${url}`);
         GM_xmlhttpRequest({
             method: "GET",
             url,

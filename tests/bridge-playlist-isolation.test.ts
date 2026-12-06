@@ -59,3 +59,41 @@ it("opens only the supplied streams despite MPV directory-autoload settings", as
     expect(playlist).not.toContain("old-mpv.ts");
     expect(playlist).not.toContain("parser-test-new.ts");
 });
+
+it("keeps each initial episode bound to the MPV process when settings are saved", async () => {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing test server address");
+    const base = `http://127.0.0.1:${address.port}`;
+    const post = (route: string, body: unknown) =>
+        fetch(base + route, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+        });
+    const response = await post("/play", {
+        playlist: [
+            { url: "https://example.test/11?signature=private", streamId: "tt2359704", season: 6, episode: 11 },
+            { url: "https://example.test/12?signature=private", streamId: "tt2359704", season: 6, episode: 12 },
+        ],
+        stremioContext: {
+            seriesId: "mal:61469",
+            libraryItemId: "mal:61469",
+            imdbId: "tt2359704",
+            videoId: "tt2359704:6:11",
+            season: 6,
+            episode: 11,
+            type: "series",
+        },
+    });
+    expect(response.status).toBe(200);
+    expect((await post("/config", { iconMode: "compact", stremioMeta: null })).status).toBe(200);
+
+    const raw = fs.readFileSync(path.join(tempDir, ".stremio-mpv-config.json"), "utf8");
+    expect(raw).not.toContain("signature=private");
+    const { stremioPlayback } = JSON.parse(raw);
+    expect(stremioPlayback).toMatchObject({ version: 1, status: "active", pid: 123 });
+    expect(Object.values(stremioPlayback.entries)).toMatchObject([
+        { videoId: "tt2359704:6:11", libraryItemId: "mal:61469" },
+        { videoId: "tt2359704:6:12", libraryItemId: "mal:61469" },
+    ]);
+});

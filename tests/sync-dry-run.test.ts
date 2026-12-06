@@ -329,17 +329,9 @@ describe("Auto-Fetch dry-run", () => {
             return {
                 ...actual,
                 readFileSync: vi.fn(),
+                statSync: vi.fn(() => ({ mtimeMs: Date.now() })),
             };
         });
-
-        // Mock trakt-sync/api (auto-fetch imports normalizeTitle from there).
-        vi.doMock("../src/trakt-sync/api", () => ({
-            normalizeTitle: (s: string) =>
-                s
-                    .toLowerCase()
-                    .replace(/[^a-z0-9]+/g, " ")
-                    .trim(),
-        }));
 
         const fs = await import("node:fs");
         vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify(SHARED_CONFIG));
@@ -364,7 +356,6 @@ describe("Auto-Fetch dry-run", () => {
         vi.unstubAllGlobals();
         vi.restoreAllMocks();
         vi.doUnmock("node:fs");
-        vi.doUnmock("../src/trakt-sync/api");
     });
 
     it("checkAndTriggerAutoFetch with dry-run=true: auto-fetch POST is NOT called, log emitted", async () => {
@@ -374,7 +365,6 @@ describe("Auto-Fetch dry-run", () => {
 
         await checkAndTriggerAutoFetch(makeMpvData());
 
-        // health check is still performed; auto-fetch POST must NOT be.
         const urls = fetchMock.mock.calls.map(([u]) => (typeof u === "string" ? u : u.toString()));
         expect(urls.some((u) => u.endsWith("/auto-fetch"))).toBe(false);
         expect(logSpy).toHaveBeenCalledWith(

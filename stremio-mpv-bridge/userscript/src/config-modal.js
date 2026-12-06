@@ -1,6 +1,6 @@
 // Configuration modal UI and saving its values.
 
-import { bridgeState, buildBridgeStremioMeta, checkServer, postBridgeConfig } from "./bridge-api.js";
+import { bridgeState, checkServer, postBridgeConfig } from "./bridge-api.js";
 import { stopBridgePolling } from "./bridge-polling.js";
 import { showConfirmModal } from "./confirm-modal.js";
 import { CONFIG } from "./constants.js";
@@ -14,7 +14,6 @@ import {
 } from "./providers.js";
 import { CURRENT_CONFIG_VERSION, DEFAULT_ACTIVE, settings } from "./settings.js";
 import { showToast } from "./toasts.js";
-import { parseCurrentURL } from "./url-parser.js";
 
 // ==================== CONFIGURATION UI ====================
 export function createConfigModal() {
@@ -1395,11 +1394,6 @@ function saveConfig() {
             debug: debugEnabled,
             iconMode: iconMode,
         };
-        const stremioMeta = parseCurrentURL();
-        const bridgeStremioMeta = buildBridgeStremioMeta(stremioMeta);
-        if (bridgeStremioMeta) {
-            bridgeConfig.stremioMeta = bridgeStremioMeta;
-        }
         // Mirrors src/userscript-config-sync.ts — keep in sync.
         // Mark this config as pending so /play can flush it first.
         bridgeState.pendingConfig = bridgeConfig;

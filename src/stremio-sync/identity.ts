@@ -42,8 +42,9 @@ export function buildVideoIdWhenSafe(
     return null;
 }
 
-function parseEpisodePositionFromFilename(filename: string): EpisodePosition {
-    const seasonEpisodeMatch = filename.match(/[Ss](\d{1,2})[\s._-]*[Ee](\d{1,4})/);
+export function parseEpisodePositionFromFilename(filename: string): EpisodePosition {
+    const seasonEpisodeMatch =
+        filename.match(/[Ss](\d{1,2})[\s._-]*[Ee](\d{1,4})/) ?? filename.match(/(?<!\d)(\d{1,2})x(\d{1,3})(?!\d)/);
     if (seasonEpisodeMatch) {
         return {
             season: Number.parseInt(seasonEpisodeMatch[1], 10),
@@ -115,7 +116,7 @@ function readProviderNumericId(value: string | null | undefined, provider: "mal"
         return null;
     }
 
-    const match = value.match(new RegExp(`(?:^|:)${provider}:(\\d+)(?::|$)`, "i"));
+    const match = value.match(new RegExp(`^${provider}:(\\d+)(?::|$)`, "i"));
     if (!match) {
         return null;
     }
@@ -142,7 +143,7 @@ function readContextProviderId(context: StremioPlaybackContext, provider: "mal" 
 }
 
 function readMpvNumericId(data: MpvData, field: "mal_id" | "tvdb_id" | "kitsu_id"): number | null {
-    const value = (data as unknown as Record<string, unknown>)[field];
+    const value = (data.stremioObservedIds ?? data)[field];
     if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
         return null;
     }
@@ -151,17 +152,19 @@ function readMpvNumericId(data: MpvData, field: "mal_id" | "tvdb_id" | "kitsu_id
 }
 
 function doesKnownImdbIdConflict(context: StremioPlaybackContext, data: MpvData): boolean {
-    return Boolean(context.imdbId && data.imdb_id && context.imdbId !== data.imdb_id);
+    const observedImdbId = (data.stremioObservedIds ?? data).imdb_id;
+    return Boolean(context.imdbId && observedImdbId && context.imdbId !== observedImdbId);
 }
 
 function doKnownImdbIdsMatch(context: StremioPlaybackContext, data: MpvData): boolean {
-    return Boolean(context.imdbId && data.imdb_id && context.imdbId === data.imdb_id);
+    return Boolean(context.imdbId && context.imdbId === (data.stremioObservedIds ?? data).imdb_id);
 }
 
 function doKnownProviderIdsConflict(context: StremioPlaybackContext, data: MpvData): boolean {
     const contextMalId = readContextProviderId(context, "mal");
     const dataMalId = readMpvNumericId(data, "mal_id");
-    if (contextMalId && dataMalId && contextMalId !== dataMalId) {
+    const sameDrStoneEntry = matchesDrStoneSplitEntry(context, data);
+    if (contextMalId && dataMalId && contextMalId !== dataMalId && !sameDrStoneEntry) {
         return true;
     }
 
@@ -176,44 +179,17 @@ function doKnownProviderIdsConflict(context: StremioPlaybackContext, data: MpvDa
     return Boolean(contextKitsuId && dataKitsuId && contextKitsuId !== dataKitsuId);
 }
 
-function doesContextCanonicalVideoIdMatchPlayback(context: StremioPlaybackContext, data: MpvData): boolean {
-    const canonicalSplitPartPosition = resolveCanonicalSplitPartEpisode(data);
-    if (!canonicalSplitPartPosition) {
-        return false;
-    }
-
-    const expectedVideoId = buildCanonicalVideoId(context.imdbId, canonicalSplitPartPosition);
-    if (!expectedVideoId || context.videoId !== expectedVideoId) {
-        return false;
-    }
-
+function matchesDrStoneSplitEntry(context: StremioPlaybackContext, data: MpvData): boolean {
     return (
-        context.season === canonicalSplitPartPosition.season && context.episode === canonicalSplitPartPosition.episode
+        context.imdbId === "tt9679542" &&
+        readContextProviderId(context, "mal") === 48549 &&
+        readMpvNumericId(data, "mal_id") === 62568 &&
+        /^dr\s*stone\b/.test(normalizeTitleForMatch(data.series_title))
     );
 }
 
-function doesContextSecurelyMatchPlayback(context: StremioPlaybackContext, data: MpvData): boolean {
-    if (doesKnownImdbIdConflict(context, data)) {
-        return false;
-    }
-
-    if (doesContextCanonicalVideoIdMatchPlayback(context, data)) {
-        return true;
-    }
-
-    if (doKnownImdbIdsMatch(context, data)) {
-        return true;
-    }
-
-    if (doKnownProviderIdsConflict(context, data)) {
-        return false;
-    }
-
-    return doesContextSecureIdMatchPlayback(context, data) || doesContextNameExactlyMatchPlayback(context, data);
-}
-
-function doesContextSecureIdMatchPlayback(context: StremioPlaybackContext, data: MpvData): boolean {
-    if (context.imdbId && data.imdb_id && context.imdbId === data.imdb_id) {
+export function hasIndependentPlaybackIdMatch(context: StremioPlaybackContext, data: MpvData): boolean {
+    if (doKnownImdbIdsMatch(context, data) || matchesDrStoneSplitEntry(context, data)) {
         return true;
     }
 
@@ -239,27 +215,20 @@ function isContextFreshEnoughForTitleOnlyMatch(context: StremioPlaybackContext):
 }
 
 function doesContextIdentityMatchPlayback(context: StremioPlaybackContext, data: MpvData): boolean {
-    if (isContextFreshEnoughForTitleOnlyMatch(context)) {
-        return doesContextSecurelyMatchPlayback(context, data);
-    }
-
-    if (doesKnownImdbIdConflict(context, data)) {
+    if (doesKnownImdbIdConflict(context, data) || doKnownProviderIdsConflict(context, data)) {
         return false;
     }
 
-    if (doesContextCanonicalVideoIdMatchPlayback(context, data)) {
-        return true;
+    if (hasIndependentPlaybackIdMatch(context, data)) return true;
+    if (context.sessionId) {
+        return (
+            context.libraryItemId === context.imdbId ||
+            context.imdbId === null ||
+            (context.mappingVerified === true &&
+                Boolean(context.videoId && context.catalogVideoIds?.includes(context.videoId)))
+        );
     }
-
-    if (doKnownImdbIdsMatch(context, data)) {
-        return true;
-    }
-
-    if (doKnownProviderIdsConflict(context, data)) {
-        return false;
-    }
-
-    return doesContextSecureIdMatchPlayback(context, data);
+    return isContextFreshEnoughForTitleOnlyMatch(context) && doesContextNameExactlyMatchPlayback(context, data);
 }
 
 function isContextEpisodeEqualToLocalPlaybackEpisode(context: StremioPlaybackContext, data: MpvData): boolean {
@@ -277,6 +246,10 @@ function isSeriesPositionSafeForContext(context: StremioPlaybackContext, data: M
 
     if (context.season === null || context.episode === null) {
         return false;
+    }
+
+    if (context.sessionId && parseEpisodePositionFromFilename(data.filename).season === null) {
+        return true;
     }
 
     // When the filename provides a clear S/E, compare directly.
@@ -301,7 +274,7 @@ function isSeriesPositionSafeForContext(context: StremioPlaybackContext, data: M
     }
 
     if (isContextEpisodeEqualToLocalPlaybackEpisode(context, data)) {
-        return doesContextSecureIdMatchPlayback(context, data) || doesContextNameExactlyMatchPlayback(context, data);
+        return hasIndependentPlaybackIdMatch(context, data) || doesContextNameExactlyMatchPlayback(context, data);
     }
 
     return false;
@@ -394,6 +367,9 @@ export function getCanonicalEpisodePosition(
     context: StremioPlaybackContext | null,
     data: MpvData,
 ): EpisodePosition & { source: "stremio-context" | CanonicalEpisodePosition["source"] | "playback" } {
+    if (context?.sessionId && isPlaybackContextMatchingData(context, data)) {
+        return { season: context.season, episode: context.episode, source: "stremio-context" };
+    }
     const currentPosition = getCurrentEpisodePosition(data);
     if (currentPosition.season !== null && currentPosition.episode !== null) {
         return {
@@ -444,10 +420,27 @@ export function getCanonicalStremioIdentity(
             ? buildCanonicalVideoId(context.imdbId, canonicalPosition)
             : buildVideoIdWhenSafe(context, canonicalPosition);
 
+    const hasIdentityEvidence = hasIndependentPlaybackIdMatch(context, data) || Boolean(context.sessionId);
+    const observedTitle = getObservedPlaybackTitle(data);
+    const normalizedName = normalizeTitleForMatch(context.name ?? "");
+    const normalizedObserved = normalizeTitleForMatch(observedTitle ?? "");
+    const matchingName =
+        normalizedName &&
+        (normalizedName === normalizedObserved ||
+            (normalizedName.includes(" ") && normalizedObserved.startsWith(`${normalizedName} `)));
+    const name =
+        hasIdentityEvidence && context.nameSource !== "metadata-by-id" && !matchingName
+            ? (observedTitle ?? (doesContextNameExactlyMatchPlayback(context, data) ? context.name : null))
+            : context.name;
     return {
-        context,
+        context: name === context.name ? context : { ...context, name },
         season: canonicalPosition.season,
         episode: canonicalPosition.episode,
         videoId,
     };
+}
+
+export function getObservedPlaybackTitle(data: MpvData): string | null {
+    const title = data.series_title.trim();
+    return title && title !== "N/A" ? title : null;
 }
