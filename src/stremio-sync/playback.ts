@@ -1,4 +1,5 @@
-import { config } from "../core/config";
+import { randomInt } from "node:crypto";
+import { config, type StremioResumeMode } from "../core/config";
 import {
     isMpvPlaybackCurrent,
     isMpvPlaybackRevisionCurrent,
@@ -12,13 +13,18 @@ import {
     isStremioResumeCurrent,
     readStremioResumePosition,
     type StremioPlaybackSnapshot,
+    type StremioResumePoint,
     trySyncStremio,
 } from "./sync";
 
 type Playback = {
     snapshot: StremioPlaybackSnapshot;
     key: string;
+    preserveHigherProgress?: boolean;
+    restart?: RestartIntent;
 };
+
+type RestartIntent = { key: string; point: StremioResumePoint; consumed: boolean };
 
 type Job = {
     playback: Playback;
@@ -30,6 +36,8 @@ type Job = {
 const MAX_PENDING_FLUSHES = 12;
 const SHUTDOWN_TIMEOUT_MS = 4_000;
 const FLUSH_TTL_MS = 120_000;
+const MAX_RESUME_OPENING_AGE_MS = 60_000;
+const RESUME_CHOICE_TIMEOUT_MS = 30_000;
 let current: Playback | null = null;
 let periodic: Job | null = null;
 const flushes: Job[] = [];
@@ -42,11 +50,28 @@ let failures = 0;
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
 let invalidatedEpoch = 0;
 let attemptedResumeSession: string | undefined;
-let pendingResume: { key: string; revision: number; abort: AbortController } | null = null;
+export type StremioResumeChoice = "stremio" | "local" | "start";
 
-function cancelResume(): void {
-    pendingResume?.abort.abort();
+type ResumeAttempt = {
+    snapshot: StremioPlaybackSnapshot;
+    key: string;
+    mode: Exclude<StremioResumeMode, false>;
+    revision: number;
+    abort: AbortController;
+    offer?: { id: number; point: StremioResumePoint; timer: ReturnType<typeof setTimeout> };
+    applying?: boolean;
+};
+
+let pendingResume: ResumeAttempt | null = null;
+let nextResumeChoiceId = randomInt(10_000_000, 900_000_000);
+let lastAppliedResume: { key: string; revision: number } | undefined;
+let restartIntent: RestartIntent | undefined;
+
+function cancelResume(attempt = pendingResume): void {
+    if (!attempt || pendingResume !== attempt) return;
     pendingResume = null;
+    clearTimeout(attempt.offer?.timer);
+    attempt.abort.abort();
 }
 
 function capturePlayback(data: MpvData): Playback {
@@ -66,20 +91,110 @@ function capturePlayback(data: MpvData): Playback {
 
 export function prepareStremioResume(data: MpvData): void {
     if (config.stremio.enabled && config.stremio.resume && !config.syncDryRun) {
-        resumeInProgress(capturePlayback(data));
+        resumeInProgress(captureStremioPlayback(data));
     }
 }
 
-function resumeInProgress({ snapshot, key }: Playback): boolean {
+function resumeKey(snapshot: StremioPlaybackSnapshot): string {
+    const { context, data } = snapshot;
+    return JSON.stringify([
+        context?.sessionId,
+        context?.authGeneration,
+        context?.libraryItemId,
+        context?.videoId,
+        data.mpvPid,
+        data.path,
+    ]);
+}
+
+function isResumeAuthorized(attempt: ResumeAttempt): boolean {
+    return (
+        pendingResume === attempt &&
+        !attempt.abort.signal.aborted &&
+        config.stremio.enabled &&
+        config.stremio.resume === attempt.mode &&
+        !config.syncDryRun &&
+        isStremioResumeCurrent(attempt.snapshot)
+    );
+}
+
+async function applyResume(attempt: ResumeAttempt, seconds: number): Promise<boolean> {
+    attempt.applying = true;
+    const beforeSeek = current && resumeKey(current.snapshot) === attempt.key ? current : null;
+    if (beforeSeek) current = null;
+    const authorized = () => isResumeAuthorized(attempt) && isMpvPlaybackRevisionCurrent(attempt.revision);
+    const data = attempt.snapshot.data;
+    let applied = false;
+    try {
+        applied =
+            attempt.mode === true
+                ? await seekStremioResumePosition(data, seconds, authorized)
+                : await seekStremioResumePosition(data, seconds, authorized, "opening-choice");
+        if (applied && pendingResume === attempt) {
+            lastAppliedResume = { key: attempt.key, revision: attempt.revision };
+            if (seconds === 0 && attempt.offer && isResumeAuthorized(attempt)) {
+                restartIntent = { key: attempt.key, point: attempt.offer.point, consumed: false };
+            }
+            console.log(
+                seconds === 0 ? "[Stremio] Started from the beginning" : `[Stremio] Resumed at ${Math.round(seconds)}s`,
+            );
+        }
+        return applied;
+    } catch {
+        return false;
+    } finally {
+        if (!applied && beforeSeek && !current && authorized()) current = beforeSeek;
+        cancelResume(attempt);
+    }
+}
+
+export async function chooseStremioResume(id: number, choice: StremioResumeChoice): Promise<boolean> {
+    const attempt = pendingResume;
+    if (!attempt || attempt.offer?.id !== id || attempt.applying) return false;
+    if (!isResumeAuthorized(attempt) || !isMpvPlaybackRevisionCurrent(attempt.revision)) {
+        cancelResume(attempt);
+        return false;
+    }
+    clearTimeout(attempt.offer.timer);
+    if (choice === "local") {
+        cancelResume(attempt);
+        console.log("[Stremio] Kept MPV playback");
+        return true;
+    }
+    return applyResume(attempt, choice === "start" ? 0 : attempt.offer.point.seconds);
+}
+
+function offerResume(attempt: ResumeAttempt, point: StremioResumePoint): void {
+    const id = ++nextResumeChoiceId;
+    const timer = setTimeout(() => {
+        if (pendingResume !== attempt) return;
+        cancelResume(attempt);
+        console.log("[Stremio] Resume choice expired. Keeping MPV playback.");
+    }, RESUME_CHOICE_TIMEOUT_MS);
+    timer.unref();
+    attempt.offer = { id, point, timer };
+    const local = Math.round(attempt.snapshot.data.time_pos);
+    console.log(
+        `[Stremio] Saved position: ${Math.round(point.seconds)}s. MPV opened at ${local}s. Choose within 30 seconds:\n` +
+            `  resume ${id} stremio  Resume from Stremio\n` +
+            `  resume ${id} local    Keep MPV playback\n` +
+            `  resume ${id} start    Start from the beginning`,
+    );
+}
+
+function resumeInProgress(snapshot: StremioPlaybackSnapshot): boolean {
     const { context, data } = snapshot;
     const session = context?.sessionId;
     const revision = data.mpvPlaybackRevision;
+    const mode = config.stremio.resume;
     if (
-        !config.stremio.resume ||
+        !mode ||
         config.syncDryRun ||
         !session ||
         revision === undefined ||
         !snapshot.authKey ||
+        !data.mpvPid ||
+        !data.path ||
         data.playlistPos !== 0 ||
         !context.selectedForPlayback
     ) {
@@ -87,37 +202,49 @@ function resumeInProgress({ snapshot, key }: Playback): boolean {
         return false;
     }
 
-    const resumeKey = JSON.stringify([key, context.authGeneration, data.playlistPos]);
-    const atStart = !!data.mpvPid && !!data.path && data.time_pos >= 0 && data.time_pos < 5;
-    if (pendingResume?.key === resumeKey && pendingResume.revision === revision && atStart) return true;
+    const key = resumeKey(snapshot);
+    const snapshotCurrent = isMpvPlaybackRevisionCurrent(revision);
+    if (
+        lastAppliedResume?.key === key &&
+        (lastAppliedResume.revision === revision || !snapshotCurrent || data.mpvSeeking)
+    ) {
+        return true;
+    }
+    const atStart = data.time_pos >= 0 && data.time_pos < 5;
+    if (pendingResume?.key === key && isResumeAuthorized(pendingResume)) {
+        if (
+            pendingResume.applying ||
+            (pendingResume.revision === revision && snapshotCurrent && (mode !== true || atStart))
+        ) {
+            return true;
+        }
+    }
     cancelResume();
     if (attemptedResumeSession === session || !Number.isFinite(data.duration) || data.duration <= 0) return false;
-    if (atStart && !getCanonicalStremioIdentity(context, data)?.videoId) return false;
+    const age = snapshot.capturedAt - Date.parse(snapshot.authSavedAt ?? "");
+    const eligible = mode === true ? atStart : age >= 0 && age <= MAX_RESUME_OPENING_AGE_MS;
+    if (eligible && (!snapshotCurrent || data.mpvSeeking || !getCanonicalStremioIdentity(context, data)?.videoId))
+        return false;
     attemptedResumeSession = session;
-    if (!atStart) return false;
+    if (!eligible) return false;
 
-    const attempt = { key: resumeKey, revision, abort: new AbortController() };
+    const attempt: ResumeAttempt = { snapshot, key, mode, revision, abort: new AbortController() };
     pendingResume = attempt;
     const signal = AbortSignal.any([attempt.abort.signal, AbortSignal.timeout(3_000)]);
-    const isAuthorized = () =>
-        pendingResume === attempt &&
-        !signal.aborted &&
-        config.stremio.enabled &&
-        config.stremio.resume &&
-        !config.syncDryRun &&
-        isStremioResumeCurrent(snapshot);
 
     void readStremioResumePosition(snapshot, signal)
-        .then(async (seconds) => {
-            if (seconds !== null && isAuthorized() && (await seekStremioResumePosition(data, seconds, isAuthorized))) {
-                console.log(`[Stremio] Resumed ${context.libraryItemId} at ${Math.round(seconds)}s`);
+        .then((point) => {
+            if (!point || signal.aborted || !isResumeAuthorized(attempt) || !isMpvPlaybackRevisionCurrent(revision)) {
+                cancelResume(attempt);
+            } else if (mode === "ask") {
+                offerResume(attempt, point);
+            } else {
+                return applyResume(attempt, point.seconds);
             }
         })
         .catch(() => {
             if (!attempt.abort.signal.aborted) console.log("[Stremio] Remote resume unavailable");
-        })
-        .finally(() => {
-            if (pendingResume === attempt) pendingResume = null;
+            cancelResume(attempt);
         });
     return true;
 }
@@ -155,7 +282,7 @@ async function runJobs(): Promise<void> {
         if (!job) return;
         if (job === periodic) periodic = null;
         if (!config.stremio.enabled) continue;
-        const { snapshot, key } = job.playback;
+        const { snapshot, key, preserveHigherProgress, restart } = job.playback;
         if (!job.flush && current?.key !== key) continue;
         if (snapshot.authKey && snapshot.authKey === rejectedKey) continue;
         if (snapshot.authKey && snapshot.authKey === retryKey && Date.now() < retryAt) continue;
@@ -164,6 +291,8 @@ async function runJobs(): Promise<void> {
         const result = await trySyncStremio(snapshot.data, {
             snapshot,
             flush: job.flush,
+            preserveHigherProgress,
+            restartFrom: restart?.consumed === false ? restart.point : undefined,
             isCurrent: () =>
                 config.stremio.enabled && invalidatedEpoch === epoch && (job.flush || current?.key === key),
             checkPlayback: async () => job.flush || !snapshot.data.mpvPid || isMpvPlaybackCurrent(snapshot.data),
@@ -195,6 +324,7 @@ async function runJobs(): Promise<void> {
                 `[Stremio] Sync failed for ${item ?? "unknown"}: ${result.reason}`,
             );
         } else if (result.status === "synced") {
+            if (restart && !result.progressPreserved) restart.consumed = true;
             if (retryKey === snapshot.authKey) {
                 retryKey = null;
                 failures = 0;
@@ -222,6 +352,7 @@ function logOnce(key: string, message: string): void {
 export function updateStremioPlayback(data: MpvData): void {
     if (!config.stremio.enabled) {
         cancelResume();
+        restartIntent = undefined;
         invalidatedEpoch++;
         current = null;
         periodic = null;
@@ -248,12 +379,21 @@ export function updateStremioPlayback(data: MpvData): void {
         flushes.length = 0;
         if (rejectedKey !== snapshot.authKey) rejectedKey = null;
     }
-    if (resumeInProgress(playback)) {
-        current = null;
+    const waitingForResume = resumeInProgress(snapshot);
+    const openingKey = resumeKey(snapshot);
+    if (restartIntent?.key !== openingKey || data.playlistPos !== 0) restartIntent = undefined;
+    const mode = config.stremio.resume;
+    if ((mode === "ask" || mode === "always") && context?.selectedForPlayback && data.playlistPos === 0) {
+        playback.preserveHigherProgress = true;
+        playback.restart = restartIntent;
+    }
+    if (waitingForResume) {
+        current = pendingResume && pendingResume.mode !== true && !pendingResume.applying ? playback : null;
         periodic = null;
         drain();
         return;
     }
+    if (lastAppliedResume?.key === openingKey) lastAppliedResume = undefined;
     current = playback;
     const justPaused = data.pause && previous?.key === key && !previous.snapshot.data.pause;
     if (justPaused) {
@@ -266,6 +406,7 @@ export function updateStremioPlayback(data: MpvData): void {
 
 export function stopStremioPlayback(): void {
     cancelResume();
+    restartIntent = undefined;
     if (current && config.stremio.enabled) enqueueFlush(current);
     current = null;
     periodic = null;

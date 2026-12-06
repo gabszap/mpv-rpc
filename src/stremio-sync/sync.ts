@@ -53,6 +53,7 @@ export type StremioPlaybackSnapshot = {
     context: StremioPlaybackContext | null;
     authKey: string | null;
     capturedAt: number;
+    authSavedAt?: string;
 };
 
 type SyncOptions = {
@@ -61,7 +62,11 @@ type SyncOptions = {
     isCurrent?: () => boolean;
     checkPlayback?: () => Promise<boolean>;
     isPlaybackUnchanged?: () => boolean;
+    preserveHigherProgress?: boolean;
+    restartFrom?: StremioResumePoint;
 };
+
+export type StremioResumePoint = { seconds: number; mtime?: string };
 
 const lastProgressSyncByLibraryItem = new Map<string, number>();
 const lastSyncedProgressByPlaybackIdentity = new Map<string, string>();
@@ -648,10 +653,12 @@ function rememberDryRunContinueWatchingLog(log: PendingDryRunContinueWatchingLog
 }
 
 export function captureStremioPlayback(data: MpvData): StremioPlaybackSnapshot {
+    const auth = config.syncDryRun ? null : getStremioAuth();
     return {
         data: { ...data },
         context: readStremioPlaybackContext(data),
-        authKey: config.syncDryRun ? null : (getStremioAuth()?.authKey ?? null),
+        authKey: auth?.authKey ?? null,
+        authSavedAt: auth?.savedAt,
         capturedAt: Date.now(),
     };
 }
@@ -682,7 +689,7 @@ function isStremioResumeDurationCompatible(remoteSeconds: number, localSeconds: 
 export async function readStremioResumePosition(
     snapshot: StremioPlaybackSnapshot,
     signal = AbortSignal.timeout(3_000),
-): Promise<number | null> {
+): Promise<StremioResumePoint | null> {
     if (config.syncDryRun || signal.aborted || !isStremioResumeCurrent(snapshot)) return null;
     const identity = getCanonicalStremioIdentity(snapshot.context, snapshot.data);
     const auth = getStremioAuth();
@@ -732,7 +739,7 @@ export async function readStremioResumePosition(
         return null;
     }
 
-    return timeOffset / 1000;
+    return { seconds: timeOffset / 1000, mtime: item._mtime };
 }
 
 function isManuallyRemoved(item: LibraryItem): boolean {
@@ -1028,9 +1035,22 @@ export async function trySyncStremio(data: MpvData, options: SyncOptions = {}): 
         }
 
         const originalMtime = libraryItem._mtime;
-        const originalTimeOffset = (libraryItem.state as Record<string, unknown> | undefined)?.timeOffset;
+        const originalTimeOffset = libraryItem.state?.timeOffset;
+        const restartMatchesRemote =
+            typeof originalMtime === "string" &&
+            originalMtime.trim() !== "" &&
+            options.restartFrom?.mtime === originalMtime &&
+            typeof originalTimeOffset === "number" &&
+            options.restartFrom.seconds === originalTimeOffset / 1000;
+        const preserveHigherProgress =
+            options.preserveHigherProgress &&
+            libraryItem.state?.video_id === videoId &&
+            typeof originalTimeOffset === "number" &&
+            Number.isFinite(originalTimeOffset) &&
+            originalTimeOffset > Math.floor(data.time_pos * 1000) &&
+            !restartMatchesRemote;
         const watchedVideoIds = !history || createdWith || history.canMarkWatched(videoId) ? videoIds : null;
-        const writeProgress = !history || createdWith || history.canWriteProgress();
+        const writeProgress = !preserveHigherProgress && (!history || createdWith || history.canWriteProgress());
         const marked = writeProgress
             ? cloneLibraryItemWithProgress(
                   libraryItem,
@@ -1060,6 +1080,7 @@ export async function trySyncStremio(data: MpvData, options: SyncOptions = {}): 
         if (!writeProgress && !marked.changed) {
             confirmWatched(watchedMarkKey, marked, authoritativeContext, videoId, watchedVideoIds);
             history?.deferRead(videoId, nextHistoryReadAt);
+            if (!history && preserveHigherProgress) lastProgressSyncByLibraryItem.set(watchedMarkKey, nowMs);
             return { status: "skipped", reason: "remote-progress-preserved" };
         }
 

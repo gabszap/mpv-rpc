@@ -8,6 +8,7 @@ import * as dotenv from "dotenv";
 export const METADATA_PROVIDERS = ["jikan", "anilist", "kitsu", "tvdb"] as const;
 export type MetadataProvider = (typeof METADATA_PROVIDERS)[number];
 export type StremioLibraryCreation = "off" | "continue-watching" | "add-to-library";
+export type StremioResumeMode = boolean | "ask" | "always";
 
 const envPath = path.join(process.cwd(), ".env");
 const dotenvResult = dotenv.config({ path: envPath });
@@ -34,6 +35,11 @@ function getEnvBool(key: string, fallback: boolean): boolean {
 function getStremioLibraryCreation(): StremioLibraryCreation {
     const mode = getEnv("STREMIO_LIBRARY_CREATION", "off").trim().toLowerCase();
     return mode === "continue-watching" || mode === "add-to-library" ? mode : "off";
+}
+
+function getStremioResumeMode(): StremioResumeMode {
+    const mode = getEnv("STREMIO_RESUME", "never").trim().toLowerCase();
+    return mode === "ask" || mode === "always" ? mode : mode === "true" || mode === "1";
 }
 
 function isMetadataProvider(value: string): value is MetadataProvider {
@@ -142,7 +148,7 @@ export const config = {
     // Stremio sync settings
     stremio: {
         enabled: getEnvBool("STREMIO_SYNC", false),
-        resume: getEnvBool("STREMIO_RESUME", false),
+        resume: getStremioResumeMode(),
         history: getEnvBool("STREMIO_HISTORY", false),
         libraryCreation: getStremioLibraryCreation(),
         syncThreshold: Math.max(1, Math.min(100, parseInt(getEnv("STREMIO_SYNC_THRESHOLD", "85"), 10) || 85)),
@@ -359,7 +365,7 @@ export function reloadConfig(): string[] {
         config.stremio.enabled = newStremioEnabled;
     }
 
-    const newStremioResume = getEnvBool("STREMIO_RESUME", false);
+    const newStremioResume = getStremioResumeMode();
     if (config.stremio.resume !== newStremioResume) {
         changes.push(`STREMIO_RESUME: ${config.stremio.resume} -> ${newStremioResume}`);
         config.stremio.resume = newStremioResume;

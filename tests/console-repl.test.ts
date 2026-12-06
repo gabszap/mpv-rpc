@@ -24,3 +24,11 @@ it.each(["exit", "quit"])("closes cleanly and emits one shutdown for %s", (comma
     expect(() => input.end(`${command}\nstatus\n`)).not.toThrow();
     expect(onExit).toHaveBeenCalledTimes(1);
 });
+
+it("passes the opening and choice from a resume command", () => {
+    const repl = new ConsoleRepl();
+    const onChoice = vi.fn();
+    repl.on("resumeChoice", onChoice);
+    input.end("resume 17 local\n");
+    expect(onChoice).toHaveBeenCalledWith(17, "local");
+});

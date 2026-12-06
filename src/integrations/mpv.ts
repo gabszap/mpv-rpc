@@ -140,6 +140,7 @@ export interface MpvData {
     path?: string;
     mpvPid?: number;
     mpvPlaybackRevision?: number;
+    mpvSeeking?: boolean;
     pause: boolean;
     percent_pos: number;
     time_pos: number;
@@ -323,8 +324,11 @@ export async function seekStremioResumePosition(
     data: MpvData,
     seconds: number,
     isAuthorized: () => boolean,
+    mode: "initial-forward" | "opening-choice" = "initial-forward",
 ): Promise<boolean> {
     if (
+        !Number.isFinite(seconds) ||
+        seconds < 0 ||
         !data.mpvPid ||
         !data.path ||
         data.mpvPlaybackRevision === undefined ||
@@ -344,10 +348,11 @@ export async function seekStremioResumePosition(
         currentPath !== data.path ||
         playlistPos !== data.playlistPos ||
         typeof time !== "number" ||
+        !Number.isFinite(time) ||
         time < 0 ||
-        time >= 5 ||
-        time >= seconds ||
+        (mode === "initial-forward" && (time >= 5 || time >= seconds)) ||
         typeof duration !== "number" ||
+        !Number.isFinite(duration) ||
         Math.abs(duration - data.duration) > 0.5 ||
         seconds >= duration ||
         seeking !== false ||
@@ -356,7 +361,9 @@ export async function seekStremioResumePosition(
     ) {
         return false;
     }
-    return (await sendCommand(["seek", seconds, "absolute+exact"], true)) === true;
+    if ((await sendCommand(["seek", seconds, "absolute+exact"], true)) !== true) return false;
+    if (data.mpvPlaybackRevision === playbackRevision) playbackRevision++;
+    return true;
 }
 
 /**
@@ -730,15 +737,18 @@ export async function getMpvData(onParsedPlayback?: (data: MpvData) => void): Pr
 
         const mpvPlaybackRevision = playbackRevision;
         // Get other properties in parallel
-        const [pause, percent_pos, time_pos, duration, artist, playlistPos, playlistCount] = await Promise.all([
-            getProperty("pause"),
-            getProperty("percent-pos"),
-            getProperty("time-pos"),
-            getProperty("duration"),
-            getProperty("metadata/by-key/Artist"),
-            getProperty("playlist-pos"),
-            getProperty("playlist-count"),
-        ]);
+        const [pause, percent_pos, time_pos, duration, artist, playlistPos, playlistCount, seeking] = await Promise.all(
+            [
+                getProperty("pause"),
+                getProperty("percent-pos"),
+                getProperty("time-pos"),
+                getProperty("duration"),
+                getProperty("metadata/by-key/Artist"),
+                getProperty("playlist-pos"),
+                getProperty("playlist-count"),
+                getProperty("seeking"),
+            ],
+        );
         // Unavailable IPC properties are not evidence of a file change or resume.
         if (
             typeof currentPath !== "string" ||
@@ -766,6 +776,7 @@ export async function getMpvData(onParsedPlayback?: (data: MpvData) => void): Pr
             path: currentPath,
             ...(Number.isSafeInteger(mpvPid) ? { mpvPid } : {}),
             mpvPlaybackRevision,
+            ...(typeof seeking === "boolean" ? { mpvSeeking: seeking } : {}),
             pause,
             percent_pos,
             time_pos,

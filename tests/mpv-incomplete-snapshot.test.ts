@@ -107,6 +107,15 @@ it("seeks only the current item at the start of playback", async () => {
     expect(state.seeks).toEqual([["seek", 864, "absolute+exact"]]);
 });
 
+it("executes an explicit restart at zero after native resume", async () => {
+    const data = await snapshot({ pid: 101, "time-pos": 42, seeking: false });
+    expect(data).not.toBeNull();
+    if (!data) return;
+    const { seekStremioResumePosition } = await import("../src/integrations/mpv");
+    await expect(seekStremioResumePosition(data, 0, () => true, "opening-choice")).resolves.toBe(true);
+    expect(state.seeks).toEqual([["seek", 0, "absolute+exact"]]);
+});
+
 it.each(["seek", "start-file", "end-file"])("discards a resume after the player reports %s", async (event) => {
     const data = await snapshot({ pid: 101, "time-pos": 0, "percent-pos": 0, seeking: false });
     expect(data).not.toBeNull();

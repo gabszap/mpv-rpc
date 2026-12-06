@@ -321,7 +321,13 @@ For playback diagnostics, record the session ID, library item ID, video ID and t
 
 Stremio Sync reads the library before updating it and preserves the remote watched field when a catalog change prevents a reliable mapping. A simultaneous write from another Stremio client can still race that update.
 
-Set `STREMIO_SYNC=true` and `STREMIO_RESUME=true` in the RPC's `.env` to resume the episode selected in Stremio Web from the active profile. The saved position and duration must match the item that opens in MPV. The next episodes in the playlist start normally. Movies require a bridge client that can open them with their Stremio context. The player keeps its local position if it has already moved beyond the opening window or if the remote read fails. Set `STREMIO_RESUME=false` to disable remote seeking.
+Set `STREMIO_SYNC=true` in the RPC's `.env` and choose a `STREMIO_RESUME` mode.
+
+- `ask` shows the saved Stremio position and the opening MPV position in the RPC console for 30 seconds. Enter `resume <id> stremio`, `resume <id> local` or `resume <id> start` with the ID shown. MPV keeps playing while you decide and stays where it is if you keep local playback or let the offer expire. Starting over applies to this opening. Once enough progress has accumulated to sync, it can replace the old position if the Stremio item still matches what was offered.
+- `always` automatically prefers a verified Stremio position on opening, including when MPV has loaded a local watch-later position. The legacy `true` or `1` setting keeps an MPV position that has already advanced.
+- `never` or `false` disables the resume feature. This is the default.
+
+Resume applies to the selected item with a matching video ID and duration for the active profile. Playlist items opened by advancing the queue start normally. A manual seek, item change or profile change invalidates a pending choice. If the remote read fails, MPV keeps playing from its local position. Movies require a bridge client that provides their Stremio context.
 
 Set `STREMIO_HISTORY=true` with `STREMIO_SYNC=true` to reconcile the active profile's history. The RPC reads the current library item at opening or episode changes and before preparing an update. If another client changes the video's saved position during the bridge session, MPV keeps playing locally and the RPC preserves the remote position until you reopen the title. Each watched mark uses the latest verified episode history, including any unmark observed during the session. Concurrent edits can still race the final read and write because the public Stremio client sends a whole item without an expected version. [Stremio datastore request](https://stremio.github.io/stremio-core/src/stremio_core/types/api/request.rs.html#626-672)
 
@@ -686,7 +692,13 @@ Para diagnosticar a reprodução, anote o ID da sessão, o ID do item da bibliot
 
 O Stremio Sync consulta a biblioteca antes de gravar e preserva o campo de assistidos quando uma mudança no catálogo impede mapear os episódios com segurança. Uma gravação simultânea de outro cliente Stremio ainda pode concorrer com essa atualização.
 
-Defina `STREMIO_SYNC=true` e `STREMIO_RESUME=true` no `.env` do RPC para retomar o episódio selecionado no Stremio Web usando a posição salva no perfil ativo. A posição e a duração precisam corresponder ao item aberto no MPV. Os episódios seguintes da fila começam normalmente. Filmes exigem um cliente do bridge que consiga abri-los com o contexto do Stremio. O MPV mantém sua posição local se já tiver passado da janela inicial ou se a leitura remota falhar. Defina `STREMIO_RESUME=false` para desativar a retomada remota.
+Defina `STREMIO_SYNC=true` no `.env` do RPC e escolha um modo para `STREMIO_RESUME`.
+
+- `ask` mostra por 30 segundos as posições salvas no Stremio e na abertura do MPV. No console do RPC, use `resume <id> stremio`, `resume <id> local` ou `resume <id> start` com o ID exibido. O MPV continua tocando enquanto você decide e mantém a reprodução se você escolher a posição local ou se a oferta expirar. Começar do zero vale para aquela abertura. Quando houver progresso suficiente para sincronizar, ele poderá substituir a posição antiga se o item no Stremio ainda corresponder ao estado apresentado.
+- `always` prioriza a posição verificada do Stremio ao abrir, mesmo se o MPV tiver carregado uma posição local com o watch-later. A configuração anterior, `true` ou `1`, preserva a posição local se o MPV já tiver avançado.
+- `never` ou `false` desativa a retomada. Esse é o padrão.
+
+A retomada vale para o item selecionado, com ID de vídeo e duração compatíveis no perfil ativo. Os próximos itens da fila começam normalmente. Fazer um seek manual ou trocar de item ou perfil invalida a escolha pendente. Se a leitura remota falhar, o MPV continua da posição local. Filmes exigem um cliente do bridge que forneça seu contexto no Stremio.
 
 Defina `STREMIO_HISTORY=true` junto com `STREMIO_SYNC=true` para conciliar o histórico do perfil ativo. O RPC consulta o item atual ao abrir, ao trocar de episódio e antes de preparar uma gravação. Se outro cliente mudar a posição salva durante a sessão do bridge, o MPV continua tocando localmente e o RPC preserva a posição remota até você reabrir o título. Cada marcação usa o histórico de episódios verificado mais recente, incluindo desmarcações observadas durante a sessão. Alterações simultâneas ainda podem ocorrer entre a leitura e a gravação, pois o cliente público do Stremio envia o item inteiro sem uma versão esperada. [Requisição ao datastore do Stremio](https://stremio.github.io/stremio-core/src/stremio_core/types/api/request.rs.html#626-672)
 

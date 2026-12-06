@@ -16,9 +16,11 @@ import { authorize, getUsername, isAuthenticated, syncEpisodeDetailed } from "./
 import { authorize as simklAuthorize, isAuthenticated as simklIsAuthenticated } from "./simkl-sync/auth";
 import { flushSimklPlayback, reloadSimklPlayback, stopSimklPlayback, updateSimklPlayback } from "./simkl-sync/sync";
 import {
+    chooseStremioResume,
     flushStremioPlayback,
     prepareStremioResume,
     stopStremioPlayback,
+    type StremioResumeChoice,
     updateStremioPlayback,
 } from "./stremio-sync/playback";
 import { getUser } from "./trakt-sync/api";
@@ -392,6 +394,11 @@ async function start(): Promise<void> {
     });
     consoleRepl.on("exit", () => {
         stop();
+    });
+    consoleRepl.on("resumeChoice", async (id: number, choice: StremioResumeChoice) => {
+        if (!(await chooseStremioResume(id, choice))) {
+            console.log("[Stremio] Resume choice is no longer available for this opening");
+        }
     });
     consoleRepl.on("reload", async (arg: string) => {
         // Wait for any in-progress update to finish before reloading
