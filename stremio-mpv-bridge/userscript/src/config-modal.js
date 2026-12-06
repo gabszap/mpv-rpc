@@ -408,6 +408,15 @@ export function createConfigModal() {
                     </div>
 
                     <div class="mpv-form-group">
+                        <label for="mpv-playlist-history" class="mpv-label">Episodes to queue</label>
+                        <select id="mpv-playlist-history" class="mpv-input">
+                            <option value="sequential" ${settings.playlistHistoryMode === "sequential" ? "selected" : ""}>Next episodes in order</option>
+                            <option value="unwatched" ${settings.playlistHistoryMode === "unwatched" ? "selected" : ""}>Next unwatched episodes</option>
+                        </select>
+                        <div class="mpv-help" style="margin-top: 6px;">Applies to the playlist and Auto-Fetch the next time you open an episode in MPV.</div>
+                    </div>
+
+                    <div class="mpv-form-group">
                         <label class="mpv-label">Auto-Fetch Episodes</label>
                         <div class="mpv-checkbox-group" style="justify-content: space-between;">
                             <span style="font-size: 13px; color: #ccc;">Automatically request the next episodes near playlist end</span>
@@ -812,6 +821,7 @@ export function createConfigModal() {
             () => {
                 GM_setValue("providers", DEFAULT_ACTIVE);
                 GM_setValue("playlistMode", "batch");
+                GM_setValue("playlistHistoryMode", "sequential");
                 GM_setValue("extraEpisodes", 2);
                 GM_setValue("mpvShortcut", "v");
                 GM_setValue("preferredGroup", "");
@@ -827,6 +837,7 @@ export function createConfigModal() {
                 settings.providers = [...DEFAULT_ACTIVE];
                 settings.autoFetch = true;
                 settings.playlistMode = "batch";
+                settings.playlistHistoryMode = "sequential";
                 settings.extraEpisodes = 2;
                 settings.mpvShortcut = "v";
                 settings.preferredGroup = "";
@@ -1335,6 +1346,9 @@ function saveConfig() {
 
     settings.playlistMode = selectedMode ? selectedMode.value : "batch";
     GM_setValue("playlistMode", settings.playlistMode);
+    settings.playlistHistoryMode =
+        modal.querySelector("#mpv-playlist-history")?.value === "unwatched" ? "unwatched" : "sequential";
+    GM_setValue("playlistHistoryMode", settings.playlistHistoryMode);
 
     settings.mpvShortcut = (shortcutInput.value || "v").toLowerCase();
     GM_setValue("mpvShortcut", settings.mpvShortcut);

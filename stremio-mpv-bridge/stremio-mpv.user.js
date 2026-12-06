@@ -50,6 +50,31 @@
     mod
   ));
 
+  // stremio-mpv-bridge/shared/playlist-selection.js
+  var require_playlist_selection = __commonJS({
+    "stremio-mpv-bridge/shared/playlist-selection.js"(exports, module) {
+      var HISTORY_LOOKAHEAD = 10;
+      function selectFollowingEpisodes2(episodes, content, limit, watched) {
+        const { season, episode, streamId } = content;
+        const following = episodes.filter((candidate) => {
+          if (candidate.season == null || candidate.episode == null) return false;
+          return candidate.season > season || candidate.season === season && candidate.episode > episode;
+        });
+        following.sort((a, b) => a.season - b.season || a.episode - b.episode);
+        if (!watched) return following.slice(0, limit);
+        const seen = /* @__PURE__ */ new Set();
+        const unwatched = following.filter((candidate) => {
+          const videoId = `${streamId}:${candidate.season}:${candidate.episode}`;
+          if (seen.has(videoId) || watched.has(videoId)) return false;
+          seen.add(videoId);
+          return true;
+        });
+        return unwatched.slice(0, limit + HISTORY_LOOKAHEAD);
+      }
+      module.exports = { HISTORY_LOOKAHEAD, selectFollowingEpisodes: selectFollowingEpisodes2 };
+    }
+  });
+
   // stremio-mpv-bridge/shared/stream-selection.js
   var require_stream_selection = __commonJS({
     "stremio-mpv-bridge/shared/stream-selection.js"(exports, module) {
@@ -518,6 +543,7 @@
     autoFetch: GM_getValue("autofetch", GM_getValue("autoFetchEnabled", true)),
     extraEpisodes: GM_getValue("extraEpisodes", 2),
     playlistMode: GM_getValue("playlistMode", "batch"),
+    playlistHistoryMode: GM_getValue("playlistHistoryMode", "sequential") === "unwatched" ? "unwatched" : "sequential",
     mpvShortcut: GM_getValue("mpvShortcut", "v"),
     preferredGroup: GM_getValue("preferredGroup", ""),
     preferredQuality: GM_getValue("preferredQuality", ""),
@@ -580,14 +606,14 @@
   var bridgeState = { pendingConfig: null };
   var PROFILE_MONITOR_KEY = "mpv-rpc-profile-monitor";
   var checkingProfile = false;
-  function postProfileStatus(route, data) {
+  function postProfileStatus(route, data, timeout = 3e3) {
     return new Promise((resolve, reject) => {
       GM_xmlhttpRequest({
         method: "POST",
         url: `${CONFIG.SERVER_URL}${route}`,
         headers: { "Content-Type": "application/json" },
         data: JSON.stringify(data),
-        timeout: 3e3,
+        timeout,
         onload: (response) => {
           try {
             if (response.status !== 200) throw new Error("Profile check failed");
@@ -600,6 +626,22 @@
         ontimeout: () => reject(new Error("Profile check timed out"))
       });
     });
+  }
+  async function readPlaylistHistory(profile, { libraryItemId, videoId }) {
+    if (!profile || !libraryItemId || !videoId) return null;
+    try {
+      const { watchedVideoIds } = await postProfileStatus(
+        "/playlist/history",
+        {
+          profile,
+          target: { libraryItemId, videoId }
+        },
+        4e3
+      );
+      return Array.isArray(watchedVideoIds) && watchedVideoIds.every((id) => typeof id === "string") ? watchedVideoIds : null;
+    } catch {
+      return null;
+    }
   }
   async function revokeChangedStremioProfile() {
     if (checkingProfile) return;
@@ -746,7 +788,8 @@
           stremioAuth: profile?.authKey,
           stremioProfileId: profile?.profileId ?? null,
           stremioProfileMonitor: monitorId,
-          stremioContext: buildBridgeStremioMeta(title)
+          stremioContext: buildBridgeStremioMeta(title),
+          playlistHistoryMode: title.playlistHistoryMode
         }),
         onload: (r) => {
           if (r.status !== 200) {
@@ -1045,6 +1088,9 @@
     });
   }
 
+  // stremio-mpv-bridge/userscript/src/playback.js
+  var import_playlist_selection = __toESM(require_playlist_selection());
+
   // stremio-mpv-bridge/userscript/src/stream-fetch.js
   var STREAM_FETCH_TIMEOUT_MS = 3e4;
   var STREAM_FETCH_MAX_RETRIES = 2;
@@ -1157,11 +1203,19 @@
       }
       if (!isCurrent()) return;
       const limit = settings.playlistMode === "all" ? 50 : settings.playlistMode === "single" ? 0 : settings.extraEpisodes;
+      content.playlistHistoryMode = settings.playlistHistoryMode;
       const modeText = settings.playlistMode === "all" ? "Load All" : settings.playlistMode === "single" ? "Single" : `Batch | Extra: ${settings.extraEpisodes}`;
       notify(`Mode: ${modeText}`, "info");
       const meta = await resolveRouteMetadata(content, activeProviders, limit, isCurrent);
       if (!isCurrent()) return;
-      const playlist = await collectStreams(content, limit, meta, isCurrent);
+      let watched = null;
+      if (content.playlistHistoryMode === "unwatched" && limit > 0) {
+        const watchedVideoIds = meta.length ? await readPlaylistHistory(profile, content) : null;
+        if (!isCurrent()) return;
+        if (watchedVideoIds) watched = new Set(watchedVideoIds);
+        else notify("Stremio history unavailable. Queuing episodes in order.", "info");
+      }
+      const playlist = await collectStreams(content, limit, meta, isCurrent, watched);
       if (!isCurrent()) return;
       if (playlist.length === 0) {
         showToast("No streams found", "error");
@@ -1229,7 +1283,7 @@
       return position.length === 2 && season > 0 && episode > 0 && Number.isSafeInteger(season) && Number.isSafeInteger(episode) ? [{ season, episode, title: video.title }] : [];
     });
   }
-  async function collectStreams(content, limit, discoveredEpisodes, isCurrent) {
+  async function collectStreams(content, limit, discoveredEpisodes, isCurrent, watched) {
     const items = [];
     const seenKeys = /* @__PURE__ */ new Set();
     const addItem = (item) => {
@@ -1279,27 +1333,18 @@
         if (sameSeasonEpisodes.length > 0) {
           content.episodesInSeason = sameSeasonEpisodes.length;
         }
-        const nextEpisodes = discoveredEpisodes.filter((ep) => {
-          if (ep.season == null || ep.episode == null) return false;
-          if (ep.season > content.season) return true;
-          if (ep.season === content.season && ep.episode > content.episode) return true;
-          return false;
-        }).sort((a, b) => {
-          if (a.season !== b.season) return a.season - b.season;
-          return a.episode - b.episode;
-        }).slice(0, limit);
-        const nextItems = await mapWithConcurrency(nextEpisodes, STREAM_FETCH_CONCURRENCY, async (ep) => {
-          notify(`Fetching S${ep.season}E${ep.episode}${ep.title ? ` - ${ep.title}` : ""}...`);
-          return fetchWithProviders(ep.season, ep.episode);
-        });
-        nextEpisodes.forEach((ep, index) => {
-          const nextItem = nextItems[index];
-          if (nextItem) {
-            addItem(nextItem);
-          } else {
-            log(`Episode S${ep.season}E${ep.episode} not found on any provider.`);
+        const nextEpisodes = (0, import_playlist_selection.selectFollowingEpisodes)(discoveredEpisodes, content, limit, watched);
+        for (let start = 0; start < nextEpisodes.length && items.length <= limit && isCurrent(); ) {
+          const batch = nextEpisodes.slice(start, start + limit + 1 - items.length);
+          const nextItems = await mapWithConcurrency(batch, STREAM_FETCH_CONCURRENCY, async (ep) => {
+            notify(`Fetching S${ep.season}E${ep.episode}${ep.title ? ` - ${ep.title}` : ""}...`);
+            return fetchWithProviders(ep.season, ep.episode);
+          });
+          for (const item of nextItems) {
+            if (item) addItem(item);
           }
-        });
+          start += batch.length;
+        }
       } else {
         log("No series meta available, falling back to sequential episode increment");
         let failures = 0;
@@ -2171,6 +2216,15 @@
                     </div>
 
                     <div class="mpv-form-group">
+                        <label for="mpv-playlist-history" class="mpv-label">Episodes to queue</label>
+                        <select id="mpv-playlist-history" class="mpv-input">
+                            <option value="sequential" ${settings.playlistHistoryMode === "sequential" ? "selected" : ""}>Next episodes in order</option>
+                            <option value="unwatched" ${settings.playlistHistoryMode === "unwatched" ? "selected" : ""}>Next unwatched episodes</option>
+                        </select>
+                        <div class="mpv-help" style="margin-top: 6px;">Applies to the playlist and Auto-Fetch the next time you open an episode in MPV.</div>
+                    </div>
+
+                    <div class="mpv-form-group">
                         <label class="mpv-label">Auto-Fetch Episodes</label>
                         <div class="mpv-checkbox-group" style="justify-content: space-between;">
                             <span style="font-size: 13px; color: #ccc;">Automatically request the next episodes near playlist end</span>
@@ -2520,6 +2574,7 @@
         () => {
           GM_setValue("providers", DEFAULT_ACTIVE);
           GM_setValue("playlistMode", "batch");
+          GM_setValue("playlistHistoryMode", "sequential");
           GM_setValue("extraEpisodes", 2);
           GM_setValue("mpvShortcut", "v");
           GM_setValue("preferredGroup", "");
@@ -2533,6 +2588,7 @@
           settings.providers = [...DEFAULT_ACTIVE];
           settings.autoFetch = true;
           settings.playlistMode = "batch";
+          settings.playlistHistoryMode = "sequential";
           settings.extraEpisodes = 2;
           settings.mpvShortcut = "v";
           settings.preferredGroup = "";
@@ -2959,6 +3015,8 @@
     GM_setValue("extraEpisodes", settings.extraEpisodes);
     settings.playlistMode = selectedMode ? selectedMode.value : "batch";
     GM_setValue("playlistMode", settings.playlistMode);
+    settings.playlistHistoryMode = modal.querySelector("#mpv-playlist-history")?.value === "unwatched" ? "unwatched" : "sequential";
+    GM_setValue("playlistHistoryMode", settings.playlistHistoryMode);
     settings.mpvShortcut = (shortcutInput.value || "v").toLowerCase();
     GM_setValue("mpvShortcut", settings.mpvShortcut);
     settings.preferredGroup = preferredGroupInput ? preferredGroupInput.value.trim() : "";

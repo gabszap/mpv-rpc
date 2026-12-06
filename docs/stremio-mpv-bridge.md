@@ -223,6 +223,8 @@ The userscript includes a settings modal (“MPV Bridge Settings”) that lets y
 - Extra episodes count (only in batch mode)
 - Keyboard shortcut (default `v`)
 
+Under **Episodes to queue**, choose **Next unwatched episodes** to apply the active Stremio profile's watched history to the initial MPV playlist and AutoFetch. The episode you choose always opens first, and items already queued keep their order. The setting takes effect the next time you open an episode. **Next episodes in order** is the default. The bridge uses sequential order when it cannot verify watched history against the IMDb series and its Cinemeta catalog.
+
 #### Userscript bridge URL (port mismatch)
 
 Currently, the bridge URL is a constant in the userscript:
@@ -585,6 +587,8 @@ O userscript tem um modal (“MPV Bridge Settings”) com:
 - Modo de playlist (`single`, `batch`, `all`)
 - Quantidade de episódios extras (apenas no modo batch)
 - Atalho de teclado (padrão `v`)
+
+Em **Episodes to queue**, selecione **Next unwatched episodes** para usar o histórico do perfil ativo do Stremio na fila inicial do MPV e no AutoFetch. O episódio escolhido sempre abre primeiro e os itens já enfileirados mantêm sua ordem. A preferência vale na próxima abertura. **Next episodes in order** é o padrão. O bridge usa a ordem sequencial quando o histórico não pode ser confirmado pelo ID IMDb da série e pelo catálogo do Cinemeta.
 
 #### URL do bridge no userscript (mismatch de porta)
 

@@ -5,6 +5,7 @@ import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { encodeWatched } from "../src/stremio-sync/bitset";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-queue-titles-"));
 const originalConfigDir = process.env.STREMIO_MPV_CONFIG_DIR;
@@ -170,6 +171,170 @@ it("cleans up temporary playlists when MPV rejects the append", async () => {
     } finally {
         errorLog.mockRestore();
     }
+});
+
+it.each([
+    { verified: true, revoked: false, addonMetadata: true, expected: 11 },
+    { verified: true, revoked: false, addonMetadata: true, overlap: true, expected: 11 },
+    { verified: true, revoked: false, addonMetadata: false, expected: 11 },
+    { verified: false, revoked: false, addonMetadata: true, expected: 10 },
+    { verified: true, revoked: true, addonMetadata: true, expected: null },
+    { verified: true, revoked: true, addonMetadata: true, watchedAll: true, expected: null },
+])("binds AutoFetch history to its profile (verified=$verified, revoked=$revoked, metadata=$addonMetadata, overlap=$overlap, watchedAll=$watchedAll)", async ({
+    verified,
+    revoked,
+    addonMetadata,
+    expected,
+    overlap,
+    watchedAll,
+}) => {
+    const file = path.join(dir, ".stremio-mpv-config.json");
+    const tokens = path.join(dir, ".stremio_tokens.json");
+    const original = fs.readFileSync(file, "utf8");
+    const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+    const ids = [9, 10, 11, 12].map((n) => `tt0436992:4:${n}`);
+    const watched = encodeWatched(
+        watchedAll
+            ? { anchorVideoId: ids[3], anchorLength: 4, watchedEpisodes: [true, true, true, true] }
+            : { anchorVideoId: ids[1], anchorLength: 2, watchedEpisodes: [true, true] },
+    );
+    const entry = {
+        type: "series",
+        libraryItemId: "tt0436992",
+        seriesId: "tt0436992",
+        imdbId: "tt0436992",
+        season: 4,
+        episode: 9,
+        videoId: ids[0],
+        name: "Doctor Who",
+    };
+    playingPath = "https://video.test/doctor-who-9";
+    const pathHash = hash(playingPath);
+    const sessionId = "history-session";
+    fs.writeFileSync(
+        file,
+        JSON.stringify({
+            ...JSON.parse(original),
+            stremioPlayback: {
+                version: 1,
+                status: "active",
+                pid: 123,
+                sessionId,
+                entries: { [pathHash]: entry },
+                catalogVideoIds: ids,
+                playlistHistoryMode: "unwatched",
+                profileScope: hash("profile-a"),
+                accountId: hash("key-a"),
+                authGeneration: "generation-a",
+            },
+        }),
+    );
+    fs.writeFileSync(
+        tokens,
+        JSON.stringify({ sessionId, profileId: "profile-a", authKey: "key-a", generation: "generation-a" }),
+    );
+    const streamStarted = Promise.withResolvers<void>();
+    const releaseStream = Promise.withResolvers<void>();
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/getUser")) return Response.json({ result: { _id: verified ? "profile-a" : "profile-b" } });
+        if (url.endsWith("/datastoreGet"))
+            return Response.json({ result: [{ _id: "tt0436992", type: "series", state: { watched } }] });
+        if (url.startsWith("https://v3-cinemeta.strem.io/"))
+            return Response.json({ meta: { id: "tt0436992", type: "series", videos: ids.map((id) => ({ id })) } });
+        if (url.includes("/meta/series/") && !addonMetadata) return Response.json({});
+        if (url.includes("/meta/series/")) {
+            if (revoked && watchedAll) fs.writeFileSync(tokens, JSON.stringify({ sessionId, revoked: true }));
+            return Response.json({ meta: { id: "tt0436992", type: "series", videos: ids.map((id) => ({ id })) } });
+        }
+        const episode = Number(url.match(/:4:(\d+)\.json$/)?.[1]);
+        if (overlap && episode === 11) {
+            streamStarted.resolve();
+            await releaseStream.promise;
+        }
+        if (revoked) fs.writeFileSync(tokens, JSON.stringify({ sessionId, revoked: true }));
+        return Response.json({
+            streams: [{ url: `https://video.test/doctor-who-${episode}`, title: `Doctor.Who.S04E${episode}.1080p` }],
+        });
+    });
+    const request = () =>
+        realFetch(`${baseUrl}/auto-fetch`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ...entry, pathHash, sessionId, extraEpisodes: 1 }),
+        });
+    try {
+        const primary = request();
+        if (overlap) {
+            await Promise.race([
+                streamStarted.promise,
+                primary.then(() => {
+                    throw new Error("Expected a pending stream lookup");
+                }),
+            ]);
+            try {
+                const secondary = await request();
+                expect(await secondary.json()).toMatchObject({ added: 0, status: "in_progress" });
+                expect(queuedPlaylists).toHaveLength(0);
+            } finally {
+                releaseStream.resolve();
+                await primary;
+            }
+        }
+        const response = await primary;
+        if (expected === null) {
+            expect(response.status).toBe(503);
+            expect(queuedPlaylists).toHaveLength(0);
+        } else {
+            expect(await response.json()).toMatchObject({ success: true, added: 1 });
+            expect(queuedPlaylists[0]?.content).toContain(`https://video.test/doctor-who-${expected}`);
+        }
+    } finally {
+        fs.writeFileSync(file, original);
+        fs.rmSync(tokens);
+    }
+});
+
+it("reads the same series separately for each profile before playback", async () => {
+    const ids = ["tt0436992:4:9", "tt0436992:4:10", "tt0436992:4:11"];
+    const storeReads: string[] = [];
+    const watchedByKey = {
+        "key-a": encodeWatched({ anchorVideoId: ids[1], anchorLength: 2, watchedEpisodes: [false, true, false] }),
+        "key-b": encodeWatched({ anchorVideoId: ids[2], anchorLength: 3, watchedEpisodes: [false, false, true] }),
+    };
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.startsWith("https://v3-cinemeta.strem.io/"))
+            return Response.json({ meta: { id: "tt0436992", type: "series", videos: ids.map((id) => ({ id })) } });
+        const { authKey } = JSON.parse(String(init?.body));
+        if (url.endsWith("/getUser"))
+            return Response.json({ result: { _id: authKey === "key-a" ? "profile-a" : "profile-b" } });
+        expect(url).toBe("https://api.strem.io/api/datastoreGet");
+        storeReads.push(authKey);
+        return Response.json({
+            result: [
+                {
+                    _id: "tt0436992",
+                    type: "series",
+                    state: { watched: watchedByKey[authKey as keyof typeof watchedByKey] },
+                },
+            ],
+        });
+    });
+    const target = { libraryItemId: "tt0436992", videoId: ids[0], catalogVideoIds: ids };
+    for (const [profileId, authKey, expected] of [
+        ["profile-a", "key-a", [ids[1]]],
+        ["profile-b", "key-b", [ids[2]]],
+        ["profile-a", "key-b", null],
+    ]) {
+        const response = await realFetch(`${baseUrl}/playlist/history`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ profile: { profileId, authKey }, target }),
+        });
+        expect(await response.json()).toEqual({ watchedVideoIds: expected });
+    }
+    expect(storeReads).toEqual(["key-a", "key-b"]);
 });
 
 it.each([

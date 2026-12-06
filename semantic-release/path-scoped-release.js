@@ -59,7 +59,11 @@ function isCommitRelevant(changedFiles, releaseScope, bridgePathPrefix) {
         return changedFiles.some((filePath) => filePath.startsWith(bridgePathPrefix));
     }
 
-    return changedFiles.some((filePath) => !filePath.startsWith(bridgePathPrefix));
+    return changedFiles.some((filePath) =>
+        !filePath.startsWith(bridgePathPrefix) ||
+        filePath === `${bridgePathPrefix}shared/stremio-watched.js` ||
+        filePath === `${bridgePathPrefix}shared/stremio-watched.d.ts`,
+    );
 }
 
 function getScopedCommits(pluginConfig, context) {

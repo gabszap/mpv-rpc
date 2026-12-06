@@ -15,14 +15,14 @@ export const bridgeState = { pendingConfig: null };
 const PROFILE_MONITOR_KEY = "mpv-rpc-profile-monitor";
 let checkingProfile = false;
 
-function postProfileStatus(route, data) {
+function postProfileStatus(route, data, timeout = 3000) {
     return new Promise((resolve, reject) => {
         GM_xmlhttpRequest({
             method: "POST",
             url: `${CONFIG.SERVER_URL}${route}`,
             headers: { "Content-Type": "application/json" },
             data: JSON.stringify(data),
-            timeout: 3000,
+            timeout,
             onload: (response) => {
                 try {
                     if (response.status !== 200) throw new Error("Profile check failed");
@@ -35,6 +35,25 @@ function postProfileStatus(route, data) {
             ontimeout: () => reject(new Error("Profile check timed out")),
         });
     });
+}
+
+export async function readPlaylistHistory(profile, { libraryItemId, videoId }) {
+    if (!profile || !libraryItemId || !videoId) return null;
+    try {
+        const { watchedVideoIds } = await postProfileStatus(
+            "/playlist/history",
+            {
+                profile,
+                target: { libraryItemId, videoId },
+            },
+            4000,
+        );
+        return Array.isArray(watchedVideoIds) && watchedVideoIds.every((id) => typeof id === "string")
+            ? watchedVideoIds
+            : null;
+    } catch {
+        return null;
+    }
 }
 
 export async function revokeChangedStremioProfile() {
@@ -202,6 +221,7 @@ async function sendToMPVInner(playlist, title, isCurrent) {
                 stremioProfileId: profile?.profileId ?? null,
                 stremioProfileMonitor: monitorId,
                 stremioContext: buildBridgeStremioMeta(title),
+                playlistHistoryMode: title.playlistHistoryMode,
             }),
             onload: (r) => {
                 if (r.status !== 200) {

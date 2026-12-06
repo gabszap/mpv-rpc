@@ -6,6 +6,8 @@ const path = require("node:path");
 const fs = require("node:fs");
 const crypto = require("node:crypto");
 const net = require("node:net");
+const { readPlaylistHistory, verifyCatalogVideoIds } = require("./playlist-history");
+const { HISTORY_LOOKAHEAD, selectFollowingEpisodes } = require("./shared/playlist-selection");
 const { extractReleaseGroup, findBestStream: findBestStreamShared } = require("./shared/stream-selection");
 
 // Load .env from project root (shared with mpv-rpc)
@@ -750,6 +752,31 @@ function getExistingStremioAuth() {
     }
 }
 
+function getPlaylistHistoryAuth(session) {
+    if (session?.status !== "active" || session.playlistHistoryMode !== "unwatched") return null;
+    const tokens = getExistingStremioAuth();
+    if (
+        !tokens ||
+        tokens.revoked ||
+        tokens.sessionId !== session.sessionId ||
+        !tokens.authKey ||
+        !tokens.profileId ||
+        !tokens.generation ||
+        tokens.generation !== session.authGeneration ||
+        hashAutoFetchedPlaybackIdentifier(tokens.authKey) !== session.accountId ||
+        hashAutoFetchedPlaybackIdentifier(tokens.profileId) !== session.profileScope
+    )
+        return null;
+    return tokens;
+}
+
+app.post("/playlist/history", async (req, res) => {
+    const { profile, target } = req.body ?? {};
+    if (!profile || !target) return res.status(400).json({ error: "A profile and series video are required" });
+    const history = await readPlaylistHistory(profile, target);
+    return res.json({ watchedVideoIds: history?.watchedVideoIds ?? null });
+});
+
 function revokeStremioAuth(sessionId) {
     const tokens = getExistingStremioAuth();
     if (tokens?.sessionId !== sessionId || tokens.revoked === true) return;
@@ -1090,14 +1117,9 @@ function updatePlaybackSession(sessionId, update) {
 
 function getCatalogVideoIds(context, entries) {
     const ids = context?.catalogVideoIds;
-    if (
-        !Array.isArray(ids) ||
-        ids.length > 10_000 ||
-        !ids.every((id) => typeof id === "string" && id.length > 0 && id.length <= 128) ||
-        new Set(ids).size !== ids.length
-    )
-        return null;
-    return Object.values(entries).some((entry) => entry?.videoId && ids.includes(entry.videoId)) ? ids : null;
+    if (!Array.isArray(ids)) return null;
+    const videoId = Object.values(entries).find((entry) => entry?.videoId && ids.includes(entry.videoId))?.videoId;
+    return verifyCatalogVideoIds(ids, videoId);
 }
 
 app.post("/play", (req, res) => {
@@ -1176,6 +1198,7 @@ app.post("/play", (req, res) => {
             selectedPathHash: hashAutoFetchedPlaybackIdentifier(items[0].url),
             entries,
             catalogVideoIds: getCatalogVideoIds(stremioContext, entries),
+            playlistHistoryMode: req.body.playlistHistoryMode === "unwatched" ? "unwatched" : "sequential",
         };
         try {
             writeConfig(existing);
@@ -1728,13 +1751,15 @@ async function appendToMpvPlaylist(url, title, binding) {
                 socket.destroy();
                 resolve(success);
             };
-            const sendAppend = () =>
+            const sendAppend = () => {
+                if (binding?.historyIsCurrent?.() === false) return finish(false);
                 socket.write(
                     `${JSON.stringify({
                         command: ["loadlist", tmpPath, "append"],
                         request_id: 1,
                     })}\n`,
                 );
+            };
 
             socket.on("connect", () => {
                 if (!binding) {
@@ -1890,6 +1915,7 @@ async function collectNextEpisodes(
     extraEpisodes,
     currentPlaylistOverride = undefined,
     releaseMetaContext = {},
+    history = null,
 ) {
     const providers = config.providers || [];
     const enabledProviders = providers.filter((p) => p.enabled && p.url);
@@ -1952,32 +1978,30 @@ async function collectNextEpisodes(
         }
     }
 
-    let nextEpisodes = [];
-    if (discoveredEpisodes.length > 0) {
-        // Filter to episodes after current one, sorted by season/episode
-        nextEpisodes = discoveredEpisodes
-            .filter((ep) => {
-                if (ep.season == null || ep.episode == null) return false;
-                if (ep.season > season) return true;
-                if (ep.season === season && ep.episode > episode) return true;
-                return false;
-            })
-            .sort((a, b) => {
-                if (a.season !== b.season) return a.season - b.season;
-                return a.episode - b.episode;
-            })
-            .slice(0, extraEpisodes);
-    } else {
-        // Fallback: sequential episode increment
+    const watched = history ? new Set(history.watchedVideoIds) : null;
+    if (discoveredEpisodes.length === 0 && history?.videoIds) {
+        discoveredEpisodes = history.videoIds
+            .filter((id) => id.startsWith(`${imdbId}:`))
+            .map((id) => readSeriesMetaEpisode({ id }))
+            .filter(Boolean);
+    }
+    if (discoveredEpisodes.length === 0) {
         console.log("[MPV Bridge] No series meta available, falling back to sequential episode increment");
-        for (let i = 1; i <= extraEpisodes; i++) {
-            nextEpisodes.push({
+        const episodeCount = extraEpisodes + (watched ? HISTORY_LOOKAHEAD : 0);
+        for (let i = 1; i <= episodeCount; i++) {
+            discoveredEpisodes.push({
                 season: season,
                 episode: episode + i,
                 title: null,
             });
         }
     }
+    const nextEpisodes = selectFollowingEpisodes(
+        discoveredEpisodes,
+        { season, episode, streamId: imdbId },
+        extraEpisodes,
+        watched,
+    );
 
     // Fetch streams for each next episode
     const items = [];
@@ -1995,6 +2019,7 @@ async function collectNextEpisodes(
     // the MPV playlist already on disk.
     const seenEpisodeKeys = new Set();
     for (const ep of nextEpisodes) {
+        if (items.length >= extraEpisodes) break;
         if (releaseMetaContext.sessionId && releaseMetaContext.libraryItemId !== imdbId) {
             const candidateVideoId = `${imdbId}:${ep.season}:${ep.episode}`;
             const catalog = releaseMetaContext.catalogVideoIds;
@@ -2023,6 +2048,7 @@ async function collectNextEpisodes(
             seenEpisodeKeys.add(epKey);
             if (status === "in-flight") {
                 skippedInFlight++;
+                if (watched) break;
             } else if (status === "completed") {
                 skippedCompleted++;
             } else if (status === "not-found") {
@@ -2113,6 +2139,7 @@ async function collectNextEpisodes(
                 releaseAutoFetchEpisodeKey(dedupeKey);
                 failedLookups++;
                 console.log(`[MPV Bridge] Auto-fetch: ${epKey} lookup incomplete; target remains retryable`);
+                if (watched) break;
             }
         }
     }
@@ -2224,6 +2251,23 @@ app.post("/auto-fetch", async (req, res) => {
 
     console.log(`[MPV Bridge] Auto-fetch: ${name} S${season}E${episode} (+${extraEpisodes} episodes)`);
 
+    let history = null;
+    if (session?.playlistHistoryMode === "unwatched") {
+        const historyAuth = getPlaylistHistoryAuth(session);
+        const historyIsCurrent = () => {
+            const active = readConfig().stremioPlayback;
+            if (active?.sessionId !== session.sessionId) return false;
+            const auth = getPlaylistHistoryAuth(active);
+            return !!auth && auth.generation === historyAuth?.generation;
+        };
+        const observed = historyAuth ? await readPlaylistHistory(historyAuth, sourceStremioContext) : null;
+        if (observed && historyIsCurrent()) {
+            history = observed;
+            binding.historyIsCurrent = historyIsCurrent;
+        } else {
+            console.log("[MPV Bridge] Profile history unavailable; using sequential AutoFetch");
+        }
+    }
     // Collect next episodes
     const autoFetchResult = await collectNextEpisodes(
         config,
@@ -2234,8 +2278,13 @@ app.post("/auto-fetch", async (req, res) => {
         extraEpisodes,
         undefined,
         sourceStremioContext,
+        history,
     );
     const nextItems = autoFetchResult.items;
+    if (binding?.historyIsCurrent?.() === false) {
+        for (const item of nextItems) releaseAutoFetchEpisodeKey(item.dedupeKey);
+        return res.status(503).json({ success: false, error: "Playback profile changed; retry AutoFetch" });
+    }
 
     if (nextItems.length === 0) {
         if (autoFetchResult.failedLookups > 0) {
