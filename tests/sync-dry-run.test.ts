@@ -7,6 +7,7 @@
  * the call goes through normally.
  */
 
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MpvData } from "../src/integrations/mpv";
 
@@ -225,7 +226,7 @@ describe("Stremio sync dry-run", () => {
     let logSpy: ReturnType<typeof vi.spyOn>;
     let putLibraryItemMock: ReturnType<typeof vi.fn>;
     let getLibraryItemMock: ReturnType<typeof vi.fn>;
-    let getStremioAuthKey: () => unknown;
+    let getStremioAuth: () => unknown;
     let readStremioPlaybackContext: () => unknown;
     let fetchVideoIds: () => unknown;
 
@@ -233,12 +234,13 @@ describe("Stremio sync dry-run", () => {
         putLibraryItemMock = vi.fn();
         getLibraryItemMock = vi.fn();
         vi.doMock("../src/stremio-sync/api", () => ({
+            getAuthenticatedStremioProfileId: vi.fn().mockResolvedValue("test-profile"),
             getLibraryItem: getLibraryItemMock,
             putLibraryItem: putLibraryItemMock,
             nowTimestamp: () => "2026-05-11T20:00:00.000-04:00",
         }));
         vi.doMock("../src/stremio-sync/auth", () => ({
-            getStremioAuthKey: vi.fn(),
+            getStremioAuth: vi.fn(),
         }));
         vi.doMock("../src/stremio-sync/context", () => ({
             readStremioPlaybackContext: vi.fn(),
@@ -252,12 +254,20 @@ describe("Stremio sync dry-run", () => {
         const auth = await import("../src/stremio-sync/auth");
         const context = await import("../src/stremio-sync/context");
         const meta = await import("../src/stremio-sync/meta");
-        getStremioAuthKey = vi.mocked(auth.getStremioAuthKey);
+        getStremioAuth = vi.mocked(auth.getStremioAuth);
         readStremioPlaybackContext = vi.mocked(context.readStremioPlaybackContext);
         fetchVideoIds = vi.mocked(meta.fetchVideoIds);
 
-        getStremioAuthKey.mockReturnValue("auth-key");
+        getStremioAuth.mockReturnValue({
+            authKey: "auth-key",
+            profileId: "test-profile",
+            generation: "test-generation",
+            sessionId: "test-session",
+            savedAt: "2026-05-11T20:00:00Z",
+        });
         readStremioPlaybackContext.mockReturnValue({
+            profileScope: createHash("sha256").update("test-profile").digest("hex"),
+            authGeneration: "test-generation",
             libraryItemId: "tt1234567",
             imdbId: "tt1234567",
             videoId: "tt1234567:3:5",

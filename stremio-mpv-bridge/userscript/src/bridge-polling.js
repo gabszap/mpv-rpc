@@ -1,6 +1,6 @@
 // Periodic bridge health polling.
 
-import { checkServer } from "./bridge-api.js";
+import { checkServer, revokeChangedStremioProfile } from "./bridge-api.js";
 import { log } from "./logging.js";
 import { showBridgeConnectedToast } from "./toasts.js";
 
@@ -11,9 +11,14 @@ import { showBridgeConnectedToast } from "./toasts.js";
 let bridgePollInterval = null;
 
 let wasBridgeOnline = false;
+function onProfileStorageChanged(event) {
+    if (event.key === "profile" || event.key === null) void revokeChangedStremioProfile();
+}
 
 export function startBridgePolling() {
     if (bridgePollInterval) return; // already running
+    window.addEventListener("storage", onProfileStorageChanged);
+    void revokeChangedStremioProfile();
 
     // Seed the initial state BEFORE starting the interval to avoid a race
     // where the first tick fires before we know the true online state.
@@ -22,6 +27,7 @@ export function startBridgePolling() {
         log(`[BridgePoll] Initial seed: isOnline=${isOnline}, wasBridgeOnline=${wasBridgeOnline}`);
 
         bridgePollInterval = setInterval(async () => {
+            void revokeChangedStremioProfile();
             const isOnline = await checkServer();
             log(`[BridgePoll] Tick: isOnline=${isOnline}, wasBridgeOnline=${wasBridgeOnline}`);
             if (isOnline && !wasBridgeOnline) {
@@ -35,6 +41,7 @@ export function startBridgePolling() {
 }
 
 export function stopBridgePolling() {
+    window.removeEventListener("storage", onProfileStorageChanged);
     if (bridgePollInterval) {
         clearInterval(bridgePollInterval);
         bridgePollInterval = null;

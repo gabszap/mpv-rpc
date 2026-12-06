@@ -384,6 +384,30 @@
     console.log("%c[Stremio-MPV]", "color: #22c55e; font-weight: bold;", ...args);
   }
 
+  // stremio-mpv-bridge/userscript/src/profile-auth.js
+  function readActiveStremioProfile() {
+    try {
+      const profile = JSON.parse(localStorage.getItem("profile") || "null");
+      const authKey = profile?.auth?.key;
+      const profileId = profile?.auth?.user?._id;
+      if (typeof authKey !== "string" || !authKey.trim() || authKey.trim() === (typeof profile.masterKey === "string" ? profile.masterKey.trim() : null) || typeof profileId !== "string" || !/^[\w.:-]{1,128}$/.test(profileId)) {
+        return null;
+      }
+      return { authKey: authKey.trim(), profileId };
+    } catch {
+      return null;
+    }
+  }
+  function sameStremioProfile(first, second) {
+    return first?.authKey === second?.authKey && first?.profileId === second?.profileId;
+  }
+  async function fingerprintStremioProfile(profile) {
+    if (!profile) return null;
+    const bytes = new TextEncoder().encode(JSON.stringify([profile.profileId, profile.authKey]));
+    const digest = await crypto.subtle.digest("SHA-256", bytes);
+    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+
   // stremio-mpv-bridge/userscript/src/icon-mode.js
   function inferIconMode(legacy) {
     if (!legacy || typeof legacy !== "object") {
@@ -554,6 +578,47 @@
 
   // stremio-mpv-bridge/userscript/src/bridge-api.js
   var bridgeState = { pendingConfig: null };
+  var PROFILE_MONITOR_KEY = "mpv-rpc-profile-monitor";
+  var checkingProfile = false;
+  function postProfileStatus(route, data) {
+    return new Promise((resolve, reject) => {
+      GM_xmlhttpRequest({
+        method: "POST",
+        url: `${CONFIG.SERVER_URL}${route}`,
+        headers: { "Content-Type": "application/json" },
+        data: JSON.stringify(data),
+        timeout: 3e3,
+        onload: (response) => {
+          try {
+            if (response.status !== 200) throw new Error("Profile check failed");
+            resolve(JSON.parse(response.responseText));
+          } catch (error) {
+            reject(error);
+          }
+        },
+        onerror: () => reject(new Error("Profile check connection failed")),
+        ontimeout: () => reject(new Error("Profile check timed out"))
+      });
+    });
+  }
+  async function revokeChangedStremioProfile() {
+    if (checkingProfile) return;
+    checkingProfile = true;
+    try {
+      const monitorId = GM_getValue(PROFILE_MONITOR_KEY, null);
+      if (!monitorId) return;
+      const fingerprint = await fingerprintStremioProfile(readActiveStremioProfile());
+      const { sessionId } = await postProfileStatus("/playback/profile", { monitorId, fingerprint });
+      if (sessionId) {
+        const currentFingerprint = await fingerprintStremioProfile(readActiveStremioProfile());
+        await postProfileStatus("/playback/revoke-auth", { sessionId, monitorId, fingerprint: currentFingerprint });
+      }
+    } catch {
+      log("[Bridge] Could not check the playback profile");
+    } finally {
+      checkingProfile = false;
+    }
+  }
   function postBridgeConfig(config) {
     return new Promise((resolve, reject) => {
       try {
@@ -659,15 +724,17 @@
     }
     return sendToMPVInner(playlist, title, isCurrent);
   }
-  function sendToMPVInner(playlist, title, isCurrent) {
-    if (!isCurrent()) return Promise.reject(new Error("Stremio route changed"));
+  async function sendToMPVInner(playlist, title, isCurrent) {
+    if (!isCurrent()) throw new Error("Stremio route or profile changed");
+    const profile = readActiveStremioProfile();
+    let monitorId = GM_getValue(PROFILE_MONITOR_KEY, null);
+    if (profile && !monitorId) {
+      monitorId = crypto.randomUUID();
+      GM_setValue(PROFILE_MONITOR_KEY, monitorId);
+    }
     return new Promise((resolve, reject) => {
-      const profile = JSON.parse(localStorage.getItem("profile") || "{}");
-      const authKey = profile.auth?.key;
       const realImdbId = isRealImdbId(title.imdbId) ? title.imdbId : null;
-      log(
-        `Bridge: Sending payload with authKey: ${authKey ? "Found" : "MISSING"} | libraryItemId: ${title.libraryItemId || title.seriesId} | imdbId: ${realImdbId || "none"}`
-      );
+      log(`Bridge: Opening item ${title.libraryItemId || title.seriesId} (IMDb: ${realImdbId || "none"})`);
       GM_xmlhttpRequest({
         method: "POST",
         url: `${CONFIG.SERVER_URL}/play`,
@@ -676,10 +743,19 @@
           playlist,
           contentTitle: title.videoId || title.streamId || realImdbId || title.seriesId,
           args: settings.mpvArgsStr,
-          stremioAuth: authKey,
+          stremioAuth: profile?.authKey,
+          stremioProfileId: profile?.profileId ?? null,
+          stremioProfileMonitor: monitorId,
           stremioContext: buildBridgeStremioMeta(title)
         }),
-        onload: (r) => r.status === 200 ? resolve() : reject(new Error("Server error")),
+        onload: (r) => {
+          if (r.status !== 200) {
+            reject(new Error("Server error"));
+            return;
+          }
+          void revokeChangedStremioProfile();
+          resolve();
+        },
         onerror: () => reject(new Error("Connection failed"))
       });
     });
@@ -846,12 +922,18 @@
   // stremio-mpv-bridge/userscript/src/bridge-polling.js
   var bridgePollInterval = null;
   var wasBridgeOnline = false;
+  function onProfileStorageChanged(event) {
+    if (event.key === "profile" || event.key === null) void revokeChangedStremioProfile();
+  }
   function startBridgePolling() {
     if (bridgePollInterval) return;
+    window.addEventListener("storage", onProfileStorageChanged);
+    void revokeChangedStremioProfile();
     checkServer().then((isOnline) => {
       wasBridgeOnline = isOnline;
       log(`[BridgePoll] Initial seed: isOnline=${isOnline}, wasBridgeOnline=${wasBridgeOnline}`);
       bridgePollInterval = setInterval(async () => {
+        void revokeChangedStremioProfile();
         const isOnline2 = await checkServer();
         log(`[BridgePoll] Tick: isOnline=${isOnline2}, wasBridgeOnline=${wasBridgeOnline}`);
         if (isOnline2 && !wasBridgeOnline) {
@@ -863,6 +945,7 @@
     });
   }
   function stopBridgePolling() {
+    window.removeEventListener("storage", onProfileStorageChanged);
     if (bridgePollInterval) {
       clearInterval(bridgePollInterval);
       bridgePollInterval = null;
@@ -1057,11 +1140,12 @@
     const btn = document.getElementById("stremio-mpv-btn");
     btn.classList.add("loading");
     const content = parseCurrentURL();
+    const profile = readActiveStremioProfile();
     const navigation = new AbortController();
     playbackRequest = { route, navigation };
     const cancel = () => navigation.abort();
     window.addEventListener("hashchange", cancel);
-    const isCurrent = () => !navigation.signal.aborted && window.location.hash === route;
+    const isCurrent = () => !navigation.signal.aborted && window.location.hash === route && sameStremioProfile(profile, readActiveStremioProfile());
     try {
       if (!content?.episode) {
         showToast("Please select an episode", "error");

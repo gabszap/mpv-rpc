@@ -720,17 +720,9 @@ function writeConfig(config) {
     fs.renameSync(tmpPath, CONFIG_PATH);
 }
 
-function saveStremioAuth(authKey) {
-    if (typeof authKey !== "string" || authKey.trim().length === 0) {
-        return false;
-    }
-
+function writeStremioTokens(tokenPayload) {
     ensureConfigDir();
 
-    const tokenPayload = {
-        authKey: authKey.trim(),
-        savedAt: new Date().toISOString(),
-    };
     const tmpPath = `${STREMIO_TOKEN_PATH}.tmp.${crypto.randomBytes(8).toString("hex")}`;
 
     fs.writeFileSync(tmpPath, JSON.stringify(tokenPayload, null, 4), { encoding: "utf-8", mode: 0o600 });
@@ -746,19 +738,55 @@ function saveStremioAuth(authKey) {
     } catch (_) {
         // Best effort only; Windows may not support POSIX permissions.
     }
-
-    return true;
 }
 
 function getExistingStremioAuth() {
     try {
         const raw = fs.readFileSync(STREMIO_TOKEN_PATH, "utf-8");
         const parsed = JSON.parse(raw);
-        return typeof parsed.authKey === "string" ? parsed.authKey : null;
+        return isPlainObject(parsed) ? parsed : null;
     } catch (_) {
         return null;
     }
 }
+
+function revokeStremioAuth(sessionId) {
+    const tokens = getExistingStremioAuth();
+    if (tokens?.sessionId !== sessionId || tokens.revoked === true) return;
+    writeStremioTokens({ sessionId, profileId: tokens.profileId, savedAt: tokens.savedAt, revoked: true });
+}
+
+function matchesMonitoredProfile(tokens, fingerprint) {
+    return fingerprint === hashAutoFetchedPlaybackIdentifier(JSON.stringify([tokens.profileId, tokens.authKey]));
+}
+
+app.post("/playback/profile", (req, res) => {
+    const { monitorId, fingerprint } = req.body ?? {};
+    const tokens = getExistingStremioAuth();
+    const changed =
+        typeof monitorId === "string" &&
+        tokens?.monitorId === monitorId &&
+        !tokens.revoked &&
+        !matchesMonitoredProfile(tokens, fingerprint);
+    res.json({ sessionId: changed ? tokens.sessionId : null });
+});
+
+app.post("/playback/revoke-auth", (req, res) => {
+    const { sessionId, monitorId, fingerprint } = req.body ?? {};
+    if (typeof sessionId !== "string" || !/^[a-f\d-]{36}$/.test(sessionId)) {
+        return res.status(400).json({ error: "A playback session ID is required" });
+    }
+    try {
+        const tokens = getExistingStremioAuth();
+        if (tokens?.monitorId && (monitorId !== tokens.monitorId || matchesMonitoredProfile(tokens, fingerprint))) {
+            return res.json({ success: true });
+        }
+        revokeStremioAuth(sessionId);
+        return res.json({ success: true });
+    } catch {
+        return res.status(500).json({ error: "Could not revoke playback authentication" });
+    }
+});
 
 function validateProvider(p) {
     if (typeof p !== "object" || p === null || Array.isArray(p)) {
@@ -976,18 +1004,6 @@ app.post("/config", (req, res) => {
         return res.status(500).json({ error: "Failed to save config" });
     }
 
-    // Persist Stremio auth token if provided (consolidates /play auth handling).
-    // The /play handler also persists it, so calling saveStremioAuth here is idempotent.
-    if (typeof body.stremioAuth === "string" && body.stremioAuth.trim().length > 0) {
-        const trimmedAuth = body.stremioAuth.trim();
-        const existingAuth = getExistingStremioAuth();
-        if (existingAuth !== trimmedAuth) {
-            if (saveStremioAuth(trimmedAuth)) {
-                console.log("[MPV Bridge] Synced Stremio auth token from /config");
-            }
-        }
-    }
-
     if (process.env.DEBUG) {
         console.log(`[MPV Bridge] /config updated (v${merged.configVersion ?? 1})`);
     }
@@ -1085,7 +1101,8 @@ function getCatalogVideoIds(context, entries) {
 }
 
 app.post("/play", (req, res) => {
-    const { playlist, urls, contentTitle, args, stremioAuth, stremioContext } = req.body;
+    const { playlist, urls, contentTitle, args, stremioAuth, stremioProfileId, stremioProfileMonitor, stremioContext } =
+        req.body;
     const items = playlist || (Array.isArray(urls) ? urls.map((u) => ({ url: u, title: contentTitle })) : []);
 
     if (
@@ -1204,28 +1221,59 @@ app.post("/play", (req, res) => {
         console.log(`[MPV Bridge] MPV started with PID: ${mpvProcess.pid}`);
         console.log(`[MPV Bridge] Playlist: ${tmpPath}`);
 
-        let accountReady = true;
         let accountId = null;
-        if (typeof stremioAuth === "string" && stremioAuth.trim().length > 0) {
+        let profileScope = null;
+        let authGeneration = null;
+        const authKey = readNonEmptyString(stremioAuth);
+        const profileId =
+            typeof stremioProfileId === "string" && /^[\w.:-]{1,128}$/.test(stremioProfileId) ? stremioProfileId : null;
+        const monitorId =
+            typeof stremioProfileMonitor === "string" && /^[a-f\d-]{36}$/.test(stremioProfileMonitor)
+                ? stremioProfileMonitor
+                : null;
+        if (authKey && profileId && Number.isInteger(mpvProcess.pid)) {
             try {
-                const existingAuth = getExistingStremioAuth();
-                if (existingAuth !== stremioAuth.trim()) {
-                    accountReady = saveStremioAuth(stremioAuth);
-                    if (accountReady) {
-                        console.log("[MPV Bridge] Saved Stremio auth token to .config/.stremio_tokens.json");
-                    }
-                }
-                // If token is the same, don't log anything — it's already saved
-            } catch (tokenErr) {
-                accountReady = false;
-                console.error("[MPV Bridge] Failed to save Stremio auth token:", tokenErr.message);
+                const previous = getExistingStremioAuth();
+                const sameAuthorization =
+                    previous?.authKey === authKey && previous.profileId === profileId && !previous.revoked;
+                const generation =
+                    sameAuthorization && typeof previous.generation === "string"
+                        ? previous.generation
+                        : crypto.randomUUID();
+                writeStremioTokens({
+                    authKey,
+                    profileId,
+                    sessionId,
+                    generation,
+                    monitorId,
+                    savedAt: new Date().toISOString(),
+                });
+                accountId = hashAutoFetchedPlaybackIdentifier(authKey);
+                profileScope = hashAutoFetchedPlaybackIdentifier(profileId);
+                authGeneration = generation;
+            } catch {
+                console.warn(`[MPV Bridge] Could not bind Stremio authentication to session ${sessionId}`);
             }
-            if (accountReady) accountId = hashAutoFetchedPlaybackIdentifier(stremioAuth);
+        } else if (stremioProfileId === null) {
+            try {
+                const previousSessionId = getExistingStremioAuth()?.sessionId;
+                if (typeof previousSessionId === "string") revokeStremioAuth(previousSessionId);
+            } catch {
+                console.warn("[MPV Bridge] Could not revoke previous Stremio authentication");
+            }
         }
 
+        let profileBound = false;
         try {
-            const status = accountReady && Number.isInteger(mpvProcess.pid) ? "active" : "failed";
-            updatePlaybackSession(sessionId, { status, pid: mpvProcess.pid, accountId });
+            const status = Number.isInteger(mpvProcess.pid) ? "active" : "failed";
+            const activated = updatePlaybackSession(sessionId, {
+                status,
+                pid: mpvProcess.pid,
+                accountId,
+                profileScope,
+                authGeneration,
+            });
+            profileBound = activated && status === "active" && Boolean(profileScope);
             console.log(`[MPV Bridge] /play session ${sessionId}: ${status}`);
         } catch {
             // Pending sessions are never used by sync or auto-fetch.
@@ -1237,6 +1285,7 @@ app.post("/play", (req, res) => {
             message: `Opening ${items.length} item(s) in MPV`,
             pid: mpvProcess.pid,
             sessionId,
+            profileBound,
         });
     } catch (error) {
         console.error("[MPV Bridge] Error opening MPV:", error.message);

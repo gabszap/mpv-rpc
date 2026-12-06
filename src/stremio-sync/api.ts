@@ -95,7 +95,7 @@ function retryAfterMs(value: unknown): number | undefined {
 }
 
 async function requestStremio(
-    method: "datastoreGet" | "datastorePut",
+    method: "datastoreGet" | "datastorePut" | "getUser",
     payload: Record<string, unknown>,
 ): Promise<unknown> {
     appendApiLog({ direction: "request", method, payload: redactAuthKey(payload) });
@@ -135,6 +135,14 @@ async function requestStremio(
     });
 
     return response.data.result;
+}
+
+export async function getAuthenticatedStremioProfileId(authKey: string): Promise<string> {
+    const result = await requestStremio("getUser", { type: "GetUser", authKey });
+    if (!isRecord(result) || typeof result._id !== "string" || !result._id) {
+        throw new Error("Stremio did not return the authenticated profile ID.");
+    }
+    return result._id;
 }
 
 function summarizeResult(result: unknown): string {

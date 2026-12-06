@@ -3,8 +3,15 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { config } from "../core/config";
 import type { MpvData } from "../integrations/mpv";
-import { getLibraryItem, type LibraryItem, type LibraryItemState, nowTimestamp, putLibraryItem } from "./api";
-import { getStremioAuthKey } from "./auth";
+import {
+    getAuthenticatedStremioProfileId,
+    getLibraryItem,
+    type LibraryItem,
+    type LibraryItemState,
+    nowTimestamp,
+    putLibraryItem,
+} from "./api";
+import { getStremioAuth, type StremioTokens } from "./auth";
 import { markEpisodeWatched } from "./bitset";
 import { readStremioPlaybackContext, type StremioPlaybackContext } from "./context";
 import {
@@ -59,6 +66,7 @@ const watchedMarkByLibraryVideoId = new Set<string>();
 const dryRunContinueWatchingMilestonesByIdentity = new Map<string, Set<number>>();
 const confirmedMtimeByItem = new Map<string, string | undefined>();
 const confirmedCatalogByItem = new Map<string, { watched: string; videoIds: string[] }>();
+let verifiedCredential: { key: string; matches: boolean } | null = null;
 const MIN_CONTINUE_WATCHING_PERCENT = 1;
 const MIN_CONTINUE_WATCHING_SECONDS = 5;
 const DRY_RUN_PROGRESS_MILESTONES = [25, 50, 75, 80, 90, 100] as const;
@@ -98,8 +106,8 @@ function canMarkWatched(
     );
 }
 
-function getWatchedMarkKey(authKey: string, context: StremioPlaybackContext, videoId: string): string {
-    return JSON.stringify([accountItemKey(authKey, context.libraryItemId), context.sessionId, videoId]);
+function getWatchedMarkKey(context: StremioPlaybackContext, videoId: string): string {
+    return JSON.stringify([profileItemKey(context), context.sessionId, videoId]);
 }
 
 function confirmWatched(
@@ -107,7 +115,6 @@ function confirmWatched(
     marked: WatchedMarkResult,
     context: StremioPlaybackContext,
     videoId: string,
-    authKey: string,
     videoIds: string[] | null,
 ): void {
     if (!marked.changed && !marked.alreadyWatched) return;
@@ -115,7 +122,7 @@ function confirmWatched(
     if (!marked.changed) return;
     const watched = marked.item.state?.watched;
     if (typeof watched === "string" && videoIds) {
-        confirmedCatalogByItem.set(accountItemKey(authKey, context.libraryItemId), { watched, videoIds });
+        confirmedCatalogByItem.set(profileItemKey(context), { watched, videoIds });
     }
     console.log(
         `[Stremio] Marked as watched: ${context.name || context.libraryItemId} (${context.libraryItemId}, ${videoId})`,
@@ -133,7 +140,6 @@ function cloneLibraryItemWithWatchedMark(
     now: Date,
     syncThreshold: number,
     percentPos: number,
-    authKey: string,
 ): WatchedMarkResult {
     if (!canMarkWatched(context, season, episode, videoId, videoIds, percentPos, syncThreshold)) {
         return { changed: false, item };
@@ -146,7 +152,7 @@ function cloneLibraryItemWithWatchedMark(
         const existingWatched = existingState.watched;
         const hasExistingWatched = typeof existingWatched === "string" && existingWatched.length > 0;
 
-        const knownCatalog = confirmedCatalogByItem.get(accountItemKey(authKey, context.libraryItemId));
+        const knownCatalog = confirmedCatalogByItem.get(profileItemKey(context));
 
         const result = markEpisodeWatched(
             hasExistingWatched ? existingWatched : null,
@@ -207,7 +213,6 @@ function cloneLibraryItemWithProgress(
     videoIds: string[] | null,
     now: Date,
     syncThreshold: number,
-    authKey: string,
 ): WatchedMarkResult {
     const existingState =
         typeof item.state === "object" && item.state !== null && !Array.isArray(item.state) ? item.state : {};
@@ -241,7 +246,6 @@ function cloneLibraryItemWithProgress(
         now,
         syncThreshold,
         data.percent_pos,
-        authKey,
     );
 }
 
@@ -395,6 +399,7 @@ async function tryMarkWatchedWithoutProgressWrite(
     if (!videoIds || videoIds.length === 0) {
         return null;
     }
+    if (!matchesBoundProfile(getStremioAuth(), authKey, authoritativeContext)) return null;
     const libraryItem = await getLibraryItem(authoritativeContext.libraryItemId, authKey);
     appendSyncLog({
         step: "watched-library-item-fetch",
@@ -415,22 +420,14 @@ async function tryMarkWatchedWithoutProgressWrite(
         now,
         config.stremio.syncThreshold,
         data.percent_pos,
-        authKey,
     );
     if (marked.changed) {
         if ((await options.checkPlayback?.()) === false) return null;
-        if (!isWriteCurrent(options, authKey, libraryItem)) return null;
+        if (!isWriteCurrent(options, authKey, authoritativeContext, libraryItem)) return null;
         await putLibraryItem(marked.item, authKey);
-        rememberConfirmedMtime(authKey, marked.item);
+        rememberConfirmedMtime(authoritativeContext, marked.item);
     }
-    confirmWatched(
-        getWatchedMarkKey(authKey, authoritativeContext, videoId),
-        marked,
-        authoritativeContext,
-        videoId,
-        authKey,
-        videoIds,
-    );
+    confirmWatched(getWatchedMarkKey(authoritativeContext, videoId), marked, authoritativeContext, videoId, videoIds);
     if (!marked.changed) return null;
     appendSyncLog({
         step: "watched-put",
@@ -447,16 +444,42 @@ async function readWatchedVideoIds(context: StremioPlaybackContext): Promise<str
     return null;
 }
 
-function accountItemKey(authKey: string, itemId: string): string {
-    return JSON.stringify([createHash("sha256").update(authKey).digest("hex"), itemId]);
+function profileItemKey(context: StremioPlaybackContext): string {
+    return JSON.stringify([context.profileScope, context.libraryItemId]);
 }
 
-function rememberConfirmedMtime(authKey: string, item: LibraryItem): void {
-    confirmedMtimeByItem.set(accountItemKey(authKey, item._id), item._mtime);
+function rememberConfirmedMtime(context: StremioPlaybackContext, item: LibraryItem): void {
+    confirmedMtimeByItem.set(profileItemKey(context), item._mtime);
 }
 
-function isWriteCurrent(options: SyncOptions, authKey: string, item: LibraryItem): boolean {
-    if (options.isCurrent?.() === false || getStremioAuthKey() !== authKey) return false;
+function matchesBoundProfile(auth: StremioTokens | null, authKey: string, context: StremioPlaybackContext): boolean {
+    if (!auth || auth.authKey !== authKey || !context.profileScope || auth.generation !== context.authGeneration) {
+        return false;
+    }
+    const scope = createHash("sha256").update(auth.profileId).digest("hex");
+    return (
+        scope === context.profileScope &&
+        (!context.sessionId || context.accountId === createHash("sha256").update(authKey).digest("hex"))
+    );
+}
+
+async function verifyCredential(auth: StremioTokens): Promise<boolean> {
+    const key = createHash("sha256")
+        .update(JSON.stringify([auth.profileId, auth.authKey]))
+        .digest("hex");
+    if (verifiedCredential?.key === key) return verifiedCredential.matches;
+    const matches = (await getAuthenticatedStremioProfileId(auth.authKey)) === auth.profileId;
+    verifiedCredential = { key, matches };
+    return matches;
+}
+
+function isWriteCurrent(
+    options: SyncOptions,
+    authKey: string,
+    context: StremioPlaybackContext,
+    item: LibraryItem,
+): boolean {
+    if (options.isCurrent?.() === false || !matchesBoundProfile(getStremioAuth(), authKey, context)) return false;
     const snapshot = options.snapshot;
     if (!options.flush && snapshot?.context?.sessionId) {
         const active = readStremioPlaybackContext(snapshot.data);
@@ -468,7 +491,7 @@ function isWriteCurrent(options: SyncOptions, authKey: string, item: LibraryItem
     return (
         !Number.isFinite(modifiedAt) ||
         modifiedAt < options.snapshot.capturedAt ||
-        item._mtime === confirmedMtimeByItem.get(accountItemKey(authKey, item._id))
+        item._mtime === confirmedMtimeByItem.get(profileItemKey(context))
     );
 }
 
@@ -564,7 +587,7 @@ export function captureStremioPlayback(data: MpvData): StremioPlaybackSnapshot {
     return {
         data: { ...data },
         context: readStremioPlaybackContext(data),
-        authKey: config.syncDryRun ? null : getStremioAuthKey(),
+        authKey: config.syncDryRun ? null : (getStremioAuth()?.authKey ?? null),
         capturedAt: Date.now(),
     };
 }
@@ -585,8 +608,9 @@ export async function trySyncStremio(data: MpvData, options: SyncOptions = {}): 
         return { status: "skipped", reason: "dry-run" };
     }
 
-    const authKey = options.snapshot ? options.snapshot.authKey : getStremioAuthKey();
-    if (!authKey) {
+    const auth = getStremioAuth();
+    const authKey = options.snapshot ? options.snapshot.authKey : auth?.authKey;
+    if (!authKey || !auth) {
         appendSyncLog({ step: "auth", result: "skipped", reason: "missing-auth" });
         return { status: "skipped", reason: "missing-auth" };
     }
@@ -595,10 +619,8 @@ export async function trySyncStremio(data: MpvData, options: SyncOptions = {}): 
         appendSyncLog({ step: "context", result: "skipped", reason: "missing-or-invalid-context" });
         return { status: "skipped", reason: "missing-or-invalid-context" };
     }
-    if (
-        getStremioAuthKey() !== authKey ||
-        (context.sessionId && context.accountId !== createHash("sha256").update(authKey).digest("hex"))
-    ) {
+    if (!context.profileScope) return { status: "skipped", reason: "unscoped-profile" };
+    if (!matchesBoundProfile(auth, authKey, context)) {
         return { status: "skipped", reason: "account-changed" };
     }
 
@@ -612,6 +634,7 @@ export async function trySyncStremio(data: MpvData, options: SyncOptions = {}): 
         name: context.name,
         nameSource: context.nameSource,
         sessionId: context.sessionId,
+        profileScope: context.profileScope,
         type: context.type,
     });
 
@@ -658,7 +681,7 @@ export async function trySyncStremio(data: MpvData, options: SyncOptions = {}): 
         return { status: "skipped", reason: "missing-video-id" };
     }
 
-    const watchedMarkKey = getWatchedMarkKey(authKey, authoritativeContext, videoId);
+    const watchedMarkKey = getWatchedMarkKey(authoritativeContext, videoId);
     const playbackIdentityKey = JSON.stringify([watchedMarkKey, getSyncedPlaybackIdentityKey(canonicalIdentity, data)]);
     const progressKey = getSyncedProgressKey(data);
     if (hasAlreadySyncedProgress(playbackIdentityKey, progressKey)) {
@@ -669,6 +692,23 @@ export async function trySyncStremio(data: MpvData, options: SyncOptions = {}): 
             progressKey,
         });
         return { status: "skipped", reason: "unchanged-progress", silent: true };
+    }
+
+    try {
+        if (!(await verifyCredential(auth))) {
+            appendSyncLog({
+                step: "auth",
+                result: "skipped",
+                reason: "profile-credential-mismatch",
+                sessionId: context.sessionId,
+            });
+            return { status: "skipped", reason: "profile-credential-mismatch" };
+        }
+    } catch (error) {
+        return syncFailure(error);
+    }
+    if (!matchesBoundProfile(getStremioAuth(), authKey, context) || options.isCurrent?.() === false) {
+        return { status: "skipped", reason: "account-changed" };
     }
 
     const now = new Date();
@@ -714,6 +754,9 @@ export async function trySyncStremio(data: MpvData, options: SyncOptions = {}): 
         ) {
             videoIds = await readWatchedVideoIds(authoritativeContext);
         }
+        if (!matchesBoundProfile(getStremioAuth(), authKey, authoritativeContext)) {
+            return { status: "skipped", reason: "account-changed" };
+        }
         const libraryItem = await getLibraryItem(authoritativeContext.libraryItemId, authKey);
         appendSyncLog({
             step: "library-item-fetch",
@@ -739,7 +782,6 @@ export async function trySyncStremio(data: MpvData, options: SyncOptions = {}): 
             videoIds,
             now,
             config.stremio.syncThreshold,
-            authKey,
         );
         const updatedItem = marked.item;
 
@@ -754,12 +796,15 @@ export async function trySyncStremio(data: MpvData, options: SyncOptions = {}): 
             newEpisode: (updatedItem.state as Record<string, unknown>).episode,
         });
 
-        if ((await options.checkPlayback?.()) === false || !isWriteCurrent(options, authKey, libraryItem)) {
+        if (
+            (await options.checkPlayback?.()) === false ||
+            !isWriteCurrent(options, authKey, authoritativeContext, libraryItem)
+        ) {
             return { status: "skipped", reason: "playback-or-remote-state-changed" };
         }
         await putLibraryItem(updatedItem, authKey);
-        rememberConfirmedMtime(authKey, updatedItem);
-        confirmWatched(watchedMarkKey, marked, authoritativeContext, videoId, authKey, videoIds);
+        rememberConfirmedMtime(authoritativeContext, updatedItem);
+        confirmWatched(watchedMarkKey, marked, authoritativeContext, videoId, videoIds);
         lastProgressSyncByLibraryItem.set(watchedMarkKey, nowMs);
         rememberSyncedProgress(playbackIdentityKey, progressKey);
 
@@ -778,5 +823,6 @@ export function resetStremioSyncStateForTests(): void {
     dryRunContinueWatchingMilestonesByIdentity.clear();
     confirmedMtimeByItem.clear();
     confirmedCatalogByItem.clear();
+    verifiedCredential = null;
     resetPlaybackContextMismatchLogStateForTests();
 }

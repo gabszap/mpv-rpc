@@ -2,7 +2,10 @@ import { config } from "../core/config";
 
 export function formatStremioSkipReason(reason: string): string {
     if (reason === "missing-auth") {
-        return "auth token not found; open something through the Stremio bridge to save .config/.stremio_tokens.json.";
+        return "active Stremio authentication is unavailable; reopen the item using the current userscript.";
+    }
+    if (reason === "unscoped-profile" || reason === "profile-credential-mismatch" || reason === "account-changed") {
+        return "the playback profile could not be verified; reopen the item from the active Stremio profile.";
     }
 
     if (reason === "missing-or-invalid-context") {

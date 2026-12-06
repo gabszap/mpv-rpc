@@ -14,6 +14,8 @@ export type StremioPlaybackContext = {
     mappingVerified?: boolean;
     sessionId?: string;
     accountId?: string | null;
+    profileScope?: string | null;
+    authGeneration?: string | null;
     pathHash?: string;
     catalogVideoIds?: string[];
     type: "series" | "movie" | null;
@@ -393,7 +395,15 @@ function readActiveSessionContext(
         session.catalogVideoIds.every((id): id is string => typeof id === "string")
             ? session.catalogVideoIds
             : undefined;
-    return { ...context, sessionId, pathHash, accountId: readString(session.accountId), catalogVideoIds };
+    return {
+        ...context,
+        sessionId,
+        pathHash,
+        accountId: readString(session.accountId),
+        profileScope: readString(session.profileScope),
+        authGeneration: readString(session.authGeneration),
+        catalogVideoIds,
+    };
 }
 
 function resolveReadContextOptions(

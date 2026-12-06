@@ -97,3 +97,66 @@ it("keeps each initial episode bound to the MPV process when settings are saved"
         { videoId: "tt2359704:6:12", libraryItemId: "mal:61469" },
     ]);
 });
+
+it("revokes only the matching playback's profile and ignores credentials sent by settings", async () => {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing test server address");
+    const post = (route: string, body: unknown) =>
+        fetch(`http://127.0.0.1:${address.port}${route}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+        });
+    const playlist = [{ url: "https://example.test/episode", streamId: "tt123", season: 1, episode: 1 }];
+    const monitorId = "3b76e172-9ba7-4c29-821b-7013fd833d10";
+    const stremioContext = {
+        libraryItemId: "tt123",
+        seriesId: "tt123",
+        imdbId: "tt123",
+        videoId: "tt123:1:1",
+        type: "series",
+        season: 1,
+        episode: 1,
+    };
+    const first = await (
+        await post("/play", {
+            playlist,
+            stremioContext,
+            stremioAuth: "test-profile-a-token",
+            stremioProfileId: "profile-a",
+            stremioProfileMonitor: monitorId,
+        })
+    ).json();
+    const second = await (
+        await post("/play", {
+            playlist,
+            stremioContext,
+            stremioAuth: "test-profile-b-token",
+            stremioProfileId: "profile-b",
+            stremioProfileMonitor: monitorId,
+        })
+    ).json();
+    expect(second.profileBound).toBe(true);
+    expect((await post("/config", { stremioAuth: "stale-settings-token" })).status).toBe(200);
+    const tokenPath = path.join(tempDir, ".stremio_tokens.json");
+    const tokens = () => JSON.parse(fs.readFileSync(tokenPath, "utf8"));
+    expect(
+        (await post("/playback/revoke-auth", { sessionId: first.sessionId, monitorId, fingerprint: null })).status,
+    ).toBe(200);
+    expect(tokens()).toMatchObject({
+        authKey: "test-profile-b-token",
+        profileId: "profile-b",
+        sessionId: second.sessionId,
+    });
+    expect(await (await post("/playback/profile", { monitorId, fingerprint: null })).json()).toEqual({
+        sessionId: second.sessionId,
+    });
+    expect(
+        (await post("/playback/revoke-auth", { sessionId: second.sessionId, monitorId, fingerprint: null })).status,
+    ).toBe(200);
+    expect(tokens()).toMatchObject({ revoked: true, sessionId: second.sessionId });
+    expect(tokens()).not.toHaveProperty("authKey");
+    const configText = fs.readFileSync(path.join(tempDir, ".stremio-mpv-config.json"), "utf8");
+    expect(configText).not.toContain("test-profile-b-token");
+    expect(JSON.parse(configText).stremioPlayback.status).toBe("active");
+});

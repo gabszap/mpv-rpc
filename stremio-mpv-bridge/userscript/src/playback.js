@@ -3,6 +3,7 @@
 import { checkServer, sendToMPV } from "./bridge-api.js";
 import { createConfigModal } from "./config-modal.js";
 import { log } from "./logging.js";
+import { readActiveStremioProfile, sameStremioProfile } from "./profile-auth.js";
 import { settings } from "./settings.js";
 import { buildStreamUrl, fetchStreamList, mapWithConcurrency, STREAM_FETCH_CONCURRENCY } from "./stream-fetch.js";
 import { extractReleaseGroup, findBestStream } from "./stream-selection.js";
@@ -30,11 +31,15 @@ export async function handleMPVClick(e) {
     btn.classList.add("loading");
 
     const content = parseCurrentURL();
+    const profile = readActiveStremioProfile();
     const navigation = new AbortController();
     playbackRequest = { route, navigation };
     const cancel = () => navigation.abort();
     window.addEventListener("hashchange", cancel);
-    const isCurrent = () => !navigation.signal.aborted && window.location.hash === route;
+    const isCurrent = () =>
+        !navigation.signal.aborted &&
+        window.location.hash === route &&
+        sameStremioProfile(profile, readActiveStremioProfile());
 
     try {
         if (!content?.episode) {

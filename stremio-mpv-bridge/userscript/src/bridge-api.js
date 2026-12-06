@@ -2,6 +2,7 @@
 
 import { CONFIG } from "./constants.js";
 import { log } from "./logging.js";
+import { fingerprintStremioProfile, readActiveStremioProfile } from "./profile-auth.js";
 import { settings } from "./settings.js";
 import { isRealImdbId } from "./url-parser.js";
 
@@ -11,6 +12,49 @@ import { isRealImdbId } from "./url-parser.js";
 // holds the most recent config that has not yet been acknowledged by the bridge
 // and is flushed (re-posted to /config) before any /play call.
 export const bridgeState = { pendingConfig: null };
+const PROFILE_MONITOR_KEY = "mpv-rpc-profile-monitor";
+let checkingProfile = false;
+
+function postProfileStatus(route, data) {
+    return new Promise((resolve, reject) => {
+        GM_xmlhttpRequest({
+            method: "POST",
+            url: `${CONFIG.SERVER_URL}${route}`,
+            headers: { "Content-Type": "application/json" },
+            data: JSON.stringify(data),
+            timeout: 3000,
+            onload: (response) => {
+                try {
+                    if (response.status !== 200) throw new Error("Profile check failed");
+                    resolve(JSON.parse(response.responseText));
+                } catch (error) {
+                    reject(error);
+                }
+            },
+            onerror: () => reject(new Error("Profile check connection failed")),
+            ontimeout: () => reject(new Error("Profile check timed out")),
+        });
+    });
+}
+
+export async function revokeChangedStremioProfile() {
+    if (checkingProfile) return;
+    checkingProfile = true;
+    try {
+        const monitorId = GM_getValue(PROFILE_MONITOR_KEY, null);
+        if (!monitorId) return;
+        const fingerprint = await fingerprintStremioProfile(readActiveStremioProfile());
+        const { sessionId } = await postProfileStatus("/playback/profile", { monitorId, fingerprint });
+        if (sessionId) {
+            const currentFingerprint = await fingerprintStremioProfile(readActiveStremioProfile());
+            await postProfileStatus("/playback/revoke-auth", { sessionId, monitorId, fingerprint: currentFingerprint });
+        }
+    } catch {
+        log("[Bridge] Could not check the playback profile");
+    } finally {
+        checkingProfile = false;
+    }
+}
 
 export function postBridgeConfig(config) {
     return new Promise((resolve, reject) => {
@@ -133,16 +177,18 @@ export function sendToMPV(playlist, title, isCurrent) {
     return sendToMPVInner(playlist, title, isCurrent);
 }
 
-function sendToMPVInner(playlist, title, isCurrent) {
-    if (!isCurrent()) return Promise.reject(new Error("Stremio route changed"));
+async function sendToMPVInner(playlist, title, isCurrent) {
+    if (!isCurrent()) throw new Error("Stremio route or profile changed");
+    const profile = readActiveStremioProfile();
+    let monitorId = GM_getValue(PROFILE_MONITOR_KEY, null);
+    if (profile && !monitorId) {
+        monitorId = crypto.randomUUID();
+        GM_setValue(PROFILE_MONITOR_KEY, monitorId);
+    }
     return new Promise((resolve, reject) => {
-        const profile = JSON.parse(localStorage.getItem("profile") || "{}");
-        const authKey = profile.auth?.key;
         const realImdbId = isRealImdbId(title.imdbId) ? title.imdbId : null;
 
-        log(
-            `Bridge: Sending payload with authKey: ${authKey ? "Found" : "MISSING"} | libraryItemId: ${title.libraryItemId || title.seriesId} | imdbId: ${realImdbId || "none"}`,
-        );
+        log(`Bridge: Opening item ${title.libraryItemId || title.seriesId} (IMDb: ${realImdbId || "none"})`);
 
         GM_xmlhttpRequest({
             method: "POST",
@@ -152,10 +198,19 @@ function sendToMPVInner(playlist, title, isCurrent) {
                 playlist,
                 contentTitle: title.videoId || title.streamId || realImdbId || title.seriesId,
                 args: settings.mpvArgsStr,
-                stremioAuth: authKey,
+                stremioAuth: profile?.authKey,
+                stremioProfileId: profile?.profileId ?? null,
+                stremioProfileMonitor: monitorId,
                 stremioContext: buildBridgeStremioMeta(title),
             }),
-            onload: (r) => (r.status === 200 ? resolve() : reject(new Error("Server error"))),
+            onload: (r) => {
+                if (r.status !== 200) {
+                    reject(new Error("Server error"));
+                    return;
+                }
+                void revokeChangedStremioProfile();
+                resolve();
+            },
             onerror: () => reject(new Error("Connection failed")),
         });
     });
