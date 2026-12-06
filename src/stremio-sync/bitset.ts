@@ -182,7 +182,7 @@ function isSet(bytes: Buffer, index: number): boolean {
     return index >= 0 && index < bytes.length * 8 && ((bytes[index >> 3] >> (index % 8)) & 1) === 1;
 }
 
-function alignWatched(watched: string, videoIds: string[], previousVideoIds?: string[]): boolean[] {
+export function alignWatched(watched: string, videoIds: string[], previousVideoIds?: string[]): boolean[] {
     const { anchorVideoId, anchorLength, bytes } = readWatched(watched);
     const aligned = Array<boolean>(videoIds.length).fill(false);
     if (!bytes.some((byte) => byte !== 0)) return aligned;

@@ -1173,6 +1173,7 @@ app.post("/play", (req, res) => {
             version: 1,
             sessionId,
             status: "pending",
+            selectedPathHash: hashAutoFetchedPlaybackIdentifier(items[0].url),
             entries,
             catalogVideoIds: getCatalogVideoIds(stremioContext, entries),
         };

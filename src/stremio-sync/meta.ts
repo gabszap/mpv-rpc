@@ -18,7 +18,7 @@ export type VideoInfo = {
  * Returns an ordered array of video IDs (season → episode order).
  * Returns null if the fetch fails or no videos are found.
  */
-export async function fetchVideoIds(imdbId: string): Promise<string[] | null> {
+export async function fetchVideoIds(imdbId: string, signal?: AbortSignal): Promise<string[] | null> {
     if (!/^tt\d+$/.test(imdbId)) {
         return null;
     }
@@ -34,6 +34,7 @@ export async function fetchVideoIds(imdbId: string): Promise<string[] | null> {
         const response = await axios.get(url, {
             timeout: 10000,
             validateStatus: () => true,
+            ...(signal ? { signal } : {}),
         });
 
         const info = response.data?.meta;

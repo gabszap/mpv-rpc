@@ -15,7 +15,12 @@ import * as mpv from "./integrations/mpv";
 import { authorize, getUsername, isAuthenticated, syncEpisodeDetailed } from "./mal-sync/sync";
 import { authorize as simklAuthorize, isAuthenticated as simklIsAuthenticated } from "./simkl-sync/auth";
 import { flushSimklPlayback, reloadSimklPlayback, stopSimklPlayback, updateSimklPlayback } from "./simkl-sync/sync";
-import { flushStremioPlayback, stopStremioPlayback, updateStremioPlayback } from "./stremio-sync/playback";
+import {
+    flushStremioPlayback,
+    prepareStremioResume,
+    stopStremioPlayback,
+    updateStremioPlayback,
+} from "./stremio-sync/playback";
 import { getUser } from "./trakt-sync/api";
 import { authorize as traktAuthorize, isAuthenticated as traktIsAuthenticated } from "./trakt-sync/auth";
 import { stopCurrentScrobble, tryScrobble } from "./trakt-sync/sync";
@@ -143,7 +148,9 @@ async function update(): Promise<void> {
     isUpdating = true;
     try {
         // Get data from MPV
-        const data = await mpv.getMpvData();
+        const data = await mpv.getMpvData((playback) => {
+            if (_isRunning) prepareStremioResume(playback);
+        });
         if (!_isRunning) return;
 
         if (!data) {

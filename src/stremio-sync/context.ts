@@ -17,6 +17,7 @@ export type StremioPlaybackContext = {
     profileScope?: string | null;
     authGeneration?: string | null;
     pathHash?: string;
+    selectedForPlayback?: boolean;
     catalogVideoIds?: string[];
     type: "series" | "movie" | null;
     season: number | null;
@@ -399,6 +400,7 @@ function readActiveSessionContext(
         ...context,
         sessionId,
         pathHash,
+        selectedForPlayback: session.selectedPathHash === pathHash,
         accountId: readString(session.accountId),
         profileScope: readString(session.profileScope),
         authGeneration: readString(session.authGeneration),

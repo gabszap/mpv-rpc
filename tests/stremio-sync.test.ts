@@ -8,7 +8,12 @@ import { encodeWatched } from "../src/stremio-sync/bitset";
 import * as context from "../src/stremio-sync/context";
 import { logStremioSkipDetail } from "../src/stremio-sync/logging";
 import * as meta from "../src/stremio-sync/meta";
-import { resetStremioSyncStateForTests, trySyncStremio } from "../src/stremio-sync/sync";
+import {
+    captureStremioPlayback,
+    readStremioResumePosition,
+    resetStremioSyncStateForTests,
+    trySyncStremio,
+} from "../src/stremio-sync/sync";
 
 vi.mock("../src/core/config", () => ({
     config: {
@@ -110,6 +115,91 @@ describe("Stremio sync MVP", () => {
             },
         }));
         vi.mocked(api.putLibraryItem).mockResolvedValue();
+    });
+
+    function resumeSnapshot() {
+        mockPlaybackContext({
+            libraryItemId: "tt1234567",
+            imdbId: "tt1234567",
+            videoId: "tt1234567:1:2",
+            name: "Example",
+            type: "series",
+            season: 1,
+            episode: 2,
+            episodesInSeason: 12,
+            sessionId: "session-a",
+            accountId: createHash("sha256").update(TEST_AUTH.authKey).digest("hex"),
+            catalogVideoIds: ["tt1234567:1:1", "tt1234567:1:2"],
+        });
+        return captureStremioPlayback(createMpvData({ time_pos: 0, percent_pos: 0 }));
+    }
+
+    const resumeItem = {
+        _id: "tt1234567",
+        type: "series",
+        state: { video_id: "tt1234567:1:2", duration: 1500000, timeOffset: 864000 },
+    };
+
+    it("reads the scoped offset for the exact episode without writing to the library", async () => {
+        vi.mocked(api.getLibraryItem).mockResolvedValue(resumeItem);
+        await expect(readStremioResumePosition(resumeSnapshot())).resolves.toBe(864);
+        expect(api.getAuthenticatedStremioProfileId).toHaveBeenCalledWith(TEST_AUTH.authKey, expect.any(AbortSignal));
+        expect(api.putLibraryItem).not.toHaveBeenCalled();
+    });
+
+    it("reads the offset of an exact movie item", async () => {
+        mockPlaybackContext({
+            libraryItemId: "tt1234567",
+            imdbId: "tt1234567",
+            videoId: "tt1234567",
+            name: "Example",
+            type: "movie",
+            season: null,
+            episode: null,
+            episodesInSeason: null,
+            sessionId: "session-a",
+            accountId: createHash("sha256").update(TEST_AUTH.authKey).digest("hex"),
+        });
+        vi.mocked(api.getLibraryItem).mockResolvedValue({
+            _id: "tt1234567",
+            type: "movie",
+            state: { video_id: "tt1234567", duration: 1500000, timeOffset: 864000 },
+        });
+        const data = createMpvData({ filename: "Example.mkv", season: null, episode: null, time_pos: 0 });
+        await expect(readStremioResumePosition(captureStremioPlayback(data))).resolves.toBe(864);
+    });
+
+    it.each([
+        { video_id: "tt1234567:1:1" },
+        { timeOffset: "864000" },
+        { timeOffset: 1499999 },
+        { duration: 1320000 },
+        { flaggedWatched: 1 },
+        { watched: "unknown-format" },
+        {
+            watched: encodeWatched({
+                anchorVideoId: "tt1234567:1:2",
+                anchorLength: 2,
+                watchedEpisodes: [false, true],
+            }),
+        },
+    ])("does not resume an invalid or completed remote position %j", async (state) => {
+        vi.mocked(api.getLibraryItem).mockResolvedValue({ ...resumeItem, state: { ...resumeItem.state, ...state } });
+        await expect(readStremioResumePosition(resumeSnapshot())).resolves.toBeNull();
+    });
+
+    it("discards a delayed library read after the scoped credentials are revoked", async () => {
+        vi.mocked(api.getLibraryItem).mockImplementationOnce(async () => {
+            vi.mocked(auth.getStremioAuth).mockReturnValue(null);
+            return resumeItem;
+        });
+        await expect(readStremioResumePosition(resumeSnapshot())).resolves.toBeNull();
+    });
+
+    it("does not read remote progress in dry-run", async () => {
+        config.syncDryRun = true;
+        await expect(readStremioResumePosition(resumeSnapshot())).resolves.toBeNull();
+        expect(api.getLibraryItem).not.toHaveBeenCalled();
     });
 
     it("skips when auth is missing", async () => {

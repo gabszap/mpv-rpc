@@ -319,6 +319,8 @@ For playback diagnostics, record the session ID, library item ID, video ID and t
 
 Stremio Sync reads the library before updating it and preserves the remote watched field when a catalog change prevents a reliable mapping. A simultaneous write from another Stremio client can still race that update.
 
+Set `STREMIO_SYNC=true` and `STREMIO_RESUME=true` in the RPC's `.env` to resume the episode selected in Stremio Web from the active profile. The saved position and duration must match the item that opens in MPV. The next episodes in the playlist start normally. Movies require a bridge client that can open them with their Stremio context. The player keeps its local position if it has already moved beyond the opening window or if the remote read fails. Set `STREMIO_RESUME=false` to disable remote seeking.
+
 Stremio Sync verifies that the key from the active Stremio Web profile belongs to the profile that opened the item. After updating the bridge and userscript, reopen the item to bind the profile. A monitored browser tab revokes its playback authorization when the profile changes or signs out. Local playback and AutoFetch can continue while library sync is unavailable.
 
 > [!IMPORTANT]
@@ -675,6 +677,8 @@ O servidor do bridge é propositalmente minimalista.
 Para diagnosticar a reprodução, anote o ID da sessão, o ID do item da biblioteca, o ID do vídeo e a versão instalada do userscript. Com `DEBUG=true`, os detalhes ficam em `.anime_cache/stremio_sync_log.txt` e `.anime_cache/stremio_api_log.txt`. Use `SYNC_DRY_RUN=true` para ver as atualizações de biblioteca e as requisições do AutoFetch que o RPC faria. Ao compartilhar logs, remova tokens e URLs assinadas.
 
 O Stremio Sync consulta a biblioteca antes de gravar e preserva o campo de assistidos quando uma mudança no catálogo impede mapear os episódios com segurança. Uma gravação simultânea de outro cliente Stremio ainda pode concorrer com essa atualização.
+
+Defina `STREMIO_SYNC=true` e `STREMIO_RESUME=true` no `.env` do RPC para retomar o episódio selecionado no Stremio Web usando a posição salva no perfil ativo. A posição e a duração precisam corresponder ao item aberto no MPV. Os episódios seguintes da fila começam normalmente. Filmes exigem um cliente do bridge que consiga abri-los com o contexto do Stremio. O MPV mantém sua posição local se já tiver passado da janela inicial ou se a leitura remota falhar. Defina `STREMIO_RESUME=false` para desativar a retomada remota.
 
 O Stremio Sync verifica se a chave do perfil ativo do Stremio Web corresponde ao perfil que abriu o item. Depois de atualizar o bridge e o userscript, abra o item novamente para vincular o perfil. A aba monitorada revoga a autorização da reprodução ao detectar troca de perfil ou logout. A reprodução local e o AutoFetch continuam disponíveis quando a sincronização da biblioteca estiver suspensa.
 

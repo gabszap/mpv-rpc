@@ -92,6 +92,7 @@ it("keeps each initial episode bound to the MPV process when settings are saved"
     expect(raw).not.toContain("signature=private");
     const { stremioPlayback } = JSON.parse(raw);
     expect(stremioPlayback).toMatchObject({ version: 1, status: "active", pid: 123 });
+    expect(stremioPlayback.entries[stremioPlayback.selectedPathHash]).toMatchObject({ videoId: "tt2359704:6:11" });
     expect(Object.values(stremioPlayback.entries)).toMatchObject([
         { videoId: "tt2359704:6:11", libraryItemId: "mal:61469" },
         { videoId: "tt2359704:6:12", libraryItemId: "mal:61469" },

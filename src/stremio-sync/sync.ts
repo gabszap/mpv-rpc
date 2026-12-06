@@ -12,7 +12,7 @@ import {
     putLibraryItem,
 } from "./api";
 import { getStremioAuth, type StremioTokens } from "./auth";
-import { markEpisodeWatched } from "./bitset";
+import { alignWatched, markEpisodeWatched } from "./bitset";
 import { readStremioPlaybackContext, type StremioPlaybackContext } from "./context";
 import {
     type CanonicalStremioIdentity,
@@ -438,9 +438,11 @@ async function tryMarkWatchedWithoutProgressWrite(
     return { status: "synced", libraryItemId: authoritativeContext.libraryItemId };
 }
 
-async function readWatchedVideoIds(context: StremioPlaybackContext): Promise<string[] | null> {
+async function readWatchedVideoIds(context: StremioPlaybackContext, signal?: AbortSignal): Promise<string[] | null> {
     if (context.catalogVideoIds) return context.catalogVideoIds;
-    if (context.imdbId && context.libraryItemId === context.imdbId) return fetchVideoIds(context.imdbId);
+    if (context.imdbId && context.libraryItemId === context.imdbId) {
+        return signal ? fetchVideoIds(context.imdbId, signal) : fetchVideoIds(context.imdbId);
+    }
     return null;
 }
 
@@ -463,12 +465,12 @@ function matchesBoundProfile(auth: StremioTokens | null, authKey: string, contex
     );
 }
 
-async function verifyCredential(auth: StremioTokens): Promise<boolean> {
+async function verifyCredential(auth: StremioTokens, signal?: AbortSignal): Promise<boolean> {
     const key = createHash("sha256")
         .update(JSON.stringify([auth.profileId, auth.authKey]))
         .digest("hex");
     if (verifiedCredential?.key === key) return verifiedCredential.matches;
-    const matches = (await getAuthenticatedStremioProfileId(auth.authKey)) === auth.profileId;
+    const matches = (await getAuthenticatedStremioProfileId(auth.authKey, signal)) === auth.profileId;
     verifiedCredential = { key, matches };
     return matches;
 }
@@ -590,6 +592,72 @@ export function captureStremioPlayback(data: MpvData): StremioPlaybackSnapshot {
         authKey: config.syncDryRun ? null : (getStremioAuth()?.authKey ?? null),
         capturedAt: Date.now(),
     };
+}
+
+export function isStremioResumeCurrent(snapshot: StremioPlaybackSnapshot): boolean {
+    const { authKey, context, data } = snapshot;
+    const active = getStremioAuth();
+    if (!active || !authKey || !context?.sessionId || active.sessionId !== context.sessionId) return false;
+    if (!matchesBoundProfile(active, authKey, context)) return false;
+
+    const current = readStremioPlaybackContext(data);
+    return (
+        current?.sessionId === context.sessionId &&
+        current.libraryItemId === context.libraryItemId &&
+        current.videoId === context.videoId &&
+        current.authGeneration === context.authGeneration
+    );
+}
+
+function isStremioResumeDurationCompatible(remoteSeconds: number, localSeconds: number): boolean {
+    return (
+        Number.isFinite(localSeconds) &&
+        localSeconds > 0 &&
+        Math.abs(remoteSeconds - localSeconds) <= Math.min(10, Math.max(2, localSeconds * 0.01))
+    );
+}
+
+export async function readStremioResumePosition(
+    snapshot: StremioPlaybackSnapshot,
+    signal = AbortSignal.timeout(3_000),
+): Promise<number | null> {
+    if (config.syncDryRun || signal.aborted || !isStremioResumeCurrent(snapshot)) return null;
+    const identity = getCanonicalStremioIdentity(snapshot.context, snapshot.data);
+    const auth = getStremioAuth();
+    if (!auth || !identity?.videoId || !identity.context.type || auth.authKey !== snapshot.authKey) return null;
+    const { context, videoId } = identity;
+    if (!(await verifyCredential(auth, signal)) || signal.aborted || !isStremioResumeCurrent(snapshot)) return null;
+
+    const item = await getLibraryItem(context.libraryItemId, auth.authKey, signal);
+    if (signal.aborted || !isStremioResumeCurrent(snapshot)) return null;
+    if (!item || item._id !== context.libraryItemId || item.type !== context.type || item.removed === true) return null;
+    const state = item.state;
+    if (!state || state.video_id !== videoId) return null;
+    const { timeOffset, duration, watched } = state;
+    if (typeof timeOffset !== "number" || !Number.isFinite(timeOffset) || timeOffset < 5_000) return null;
+    if (typeof duration !== "number" || !Number.isFinite(duration) || timeOffset >= duration * 0.95) return null;
+    if (!isStremioResumeDurationCompatible(duration / 1000, snapshot.data.duration)) return null;
+    if (timeOffset / 1000 >= snapshot.data.duration) return null;
+
+    if (context.type === "series" && typeof watched === "string" && watched) {
+        const videoIds = await readWatchedVideoIds(context, signal);
+        const index = videoIds?.indexOf(videoId) ?? -1;
+        if (!videoIds || index < 0 || signal.aborted || !isStremioResumeCurrent(snapshot)) return null;
+        try {
+            if (alignWatched(watched, videoIds)[index]) return null;
+        } catch {
+            return null;
+        }
+    } else if (
+        state.flaggedWatched === 1 ||
+        state.flaggedWatched === true ||
+        state.flagged_watched === 1 ||
+        state.flagged_watched === true
+    ) {
+        return null;
+    }
+
+    return timeOffset / 1000;
 }
 
 export async function trySyncStremio(data: MpvData, options: SyncOptions = {}): Promise<StremioSyncResult> {

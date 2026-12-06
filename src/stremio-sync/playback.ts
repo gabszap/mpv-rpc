@@ -1,7 +1,14 @@
 import { config } from "../core/config";
-import { isMpvPlaybackCurrent, type MpvData } from "../integrations/mpv";
+import { isMpvPlaybackCurrent, type MpvData, seekStremioResumePosition } from "../integrations/mpv";
+import { getCanonicalStremioIdentity } from "./identity";
 import { logStremioSkipDetail } from "./logging";
-import { captureStremioPlayback, type StremioPlaybackSnapshot, trySyncStremio } from "./sync";
+import {
+    captureStremioPlayback,
+    isStremioResumeCurrent,
+    readStremioResumePosition,
+    type StremioPlaybackSnapshot,
+    trySyncStremio,
+} from "./sync";
 
 type Playback = {
     snapshot: StremioPlaybackSnapshot;
@@ -29,6 +36,86 @@ let retryAt = 0;
 let failures = 0;
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
 let invalidatedEpoch = 0;
+let attemptedResumeSession: string | undefined;
+let pendingResume: { key: string; revision: number; abort: AbortController } | null = null;
+
+function cancelResume(): void {
+    pendingResume?.abort.abort();
+    pendingResume = null;
+}
+
+function capturePlayback(data: MpvData): Playback {
+    const snapshot = captureStremioPlayback(data);
+    const context = snapshot.context;
+    const key = JSON.stringify([
+        context?.sessionId,
+        context?.libraryItemId,
+        context?.videoId,
+        data.mpvPid,
+        data.path ?? data.filename,
+        data.season,
+        data.episode,
+    ]);
+    return { snapshot, key };
+}
+
+export function prepareStremioResume(data: MpvData): void {
+    if (config.stremio.enabled && config.stremio.resume && !config.syncDryRun) {
+        resumeInProgress(capturePlayback(data));
+    }
+}
+
+function resumeInProgress({ snapshot, key }: Playback): boolean {
+    const { context, data } = snapshot;
+    const session = context?.sessionId;
+    const revision = data.mpvPlaybackRevision;
+    if (
+        !config.stremio.resume ||
+        config.syncDryRun ||
+        !session ||
+        revision === undefined ||
+        !snapshot.authKey ||
+        data.playlistPos !== 0 ||
+        !context.selectedForPlayback
+    ) {
+        cancelResume();
+        return false;
+    }
+
+    const resumeKey = JSON.stringify([key, context.authGeneration, data.playlistPos]);
+    const atStart = !!data.mpvPid && !!data.path && data.time_pos >= 0 && data.time_pos < 5;
+    if (pendingResume?.key === resumeKey && pendingResume.revision === revision && atStart) return true;
+    cancelResume();
+    if (attemptedResumeSession === session || !Number.isFinite(data.duration) || data.duration <= 0) return false;
+    if (atStart && !getCanonicalStremioIdentity(context, data)?.videoId) return false;
+    attemptedResumeSession = session;
+    if (!atStart) return false;
+
+    const attempt = { key: resumeKey, revision, abort: new AbortController() };
+    pendingResume = attempt;
+    const signal = AbortSignal.any([attempt.abort.signal, AbortSignal.timeout(3_000)]);
+    const isAuthorized = () =>
+        pendingResume === attempt &&
+        !signal.aborted &&
+        config.stremio.enabled &&
+        config.stremio.resume &&
+        !config.syncDryRun &&
+        isStremioResumeCurrent(snapshot);
+
+    void readStremioResumePosition(snapshot, signal)
+        .then(async (seconds) => {
+            if (seconds !== null && isAuthorized() && (await seekStremioResumePosition(data, seconds, isAuthorized))) {
+                console.log(`[Stremio] Resumed ${context.libraryItemId} at ${Math.round(seconds)}s`);
+            }
+        })
+        .catch(() => {
+            if (!attempt.abort.signal.aborted) console.log("[Stremio] Remote resume unavailable");
+        })
+        .finally(() => {
+            if (pendingResume === attempt) pendingResume = null;
+        });
+    return true;
+}
 
 function enqueueFlush(playback: Playback): void {
     const existing = flushes.findIndex((job) => job.playback.key === playback.key);
@@ -121,23 +208,16 @@ function logOnce(key: string, message: string): void {
 
 export function updateStremioPlayback(data: MpvData): void {
     if (!config.stremio.enabled) {
+        cancelResume();
         invalidatedEpoch++;
         current = null;
         periodic = null;
         flushes.length = 0;
         return;
     }
-    const snapshot = captureStremioPlayback(data);
+    const playback = capturePlayback(data);
+    const { snapshot, key } = playback;
     const context = snapshot.context;
-    const key = JSON.stringify([
-        context?.sessionId,
-        context?.libraryItemId,
-        context?.videoId,
-        data.mpvPid,
-        data.path ?? data.filename,
-        data.season,
-        data.episode,
-    ]);
     const previous = current;
     const accountChanged = previous && previous.snapshot.authKey !== snapshot.authKey;
     if (
@@ -155,7 +235,13 @@ export function updateStremioPlayback(data: MpvData): void {
         flushes.length = 0;
         if (rejectedKey !== snapshot.authKey) rejectedKey = null;
     }
-    current = { snapshot, key };
+    if (resumeInProgress(playback)) {
+        current = null;
+        periodic = null;
+        drain();
+        return;
+    }
+    current = playback;
     const justPaused = data.pause && previous?.key === key && !previous.snapshot.data.pause;
     if (justPaused) {
         enqueueFlush(current);
@@ -166,6 +252,7 @@ export function updateStremioPlayback(data: MpvData): void {
 }
 
 export function stopStremioPlayback(): void {
+    cancelResume();
     if (current && config.stremio.enabled) enqueueFlush(current);
     current = null;
     periodic = null;

@@ -97,13 +97,14 @@ function retryAfterMs(value: unknown): number | undefined {
 async function requestStremio(
     method: "datastoreGet" | "datastorePut" | "getUser",
     payload: Record<string, unknown>,
+    signal?: AbortSignal,
 ): Promise<unknown> {
     appendApiLog({ direction: "request", method, payload: redactAuthKey(payload) });
 
     const response = await axios.post<StremioApiResponse>(`${STREMIO_API_BASE_URL}/${method}`, payload, {
         validateStatus: () => true,
         timeout: 10_000,
-        signal: AbortSignal.timeout(10_000),
+        signal: signal ?? AbortSignal.timeout(10_000),
     });
 
     if (response.status < 200 || response.status >= 300) {
@@ -137,8 +138,8 @@ async function requestStremio(
     return response.data.result;
 }
 
-export async function getAuthenticatedStremioProfileId(authKey: string): Promise<string> {
-    const result = await requestStremio("getUser", { type: "GetUser", authKey });
+export async function getAuthenticatedStremioProfileId(authKey: string, signal?: AbortSignal): Promise<string> {
+    const result = await requestStremio("getUser", { type: "GetUser", authKey }, signal);
     if (!isRecord(result) || typeof result._id !== "string" || !result._id) {
         throw new Error("Stremio did not return the authenticated profile ID.");
     }
@@ -155,7 +156,11 @@ function summarizeResult(result: unknown): string {
     return typeof result;
 }
 
-export async function getLibraryItem(libraryItemId: string, authKey: string): Promise<LibraryItem | null> {
+export async function getLibraryItem(
+    libraryItemId: string,
+    authKey: string,
+    signal?: AbortSignal,
+): Promise<LibraryItem | null> {
     if (!libraryItemId.trim()) {
         throw new Error("Stremio library item id must be a non-empty string.");
     }
@@ -164,11 +169,11 @@ export async function getLibraryItem(libraryItemId: string, authKey: string): Pr
         throw new Error("Stremio auth key must be a non-empty string.");
     }
 
-    const result = await requestStremio("datastoreGet", {
-        authKey,
-        collection: "libraryItem",
-        ids: [libraryItemId],
-    });
+    const result = await requestStremio(
+        "datastoreGet",
+        { authKey, collection: "libraryItem", ids: [libraryItemId] },
+        signal,
+    );
 
     const parsed = parseLibraryItem(result, libraryItemId);
     appendApiLog({ direction: "parsed", method: "datastoreGet", libraryItemId, found: parsed !== null });
