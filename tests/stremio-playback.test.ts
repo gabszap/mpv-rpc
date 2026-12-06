@@ -333,3 +333,26 @@ it("retains the disconnect flush when an in-flight sync starts a datastore backo
     await vi.advanceTimersByTimeAsync(0);
     expect(log).not.toHaveBeenCalled();
 });
+
+it("cancels a hung sync at the shutdown deadline without attempting a late flush", async () => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    let activeSignal: AbortSignal | undefined;
+    trySync.mockImplementationOnce((_data, options) => {
+        activeSignal = options.signal;
+        return new Promise((resolve) => {
+            options.signal?.addEventListener("abort", () => resolve({ status: "error", reason: "aborted" }), {
+                once: true,
+            });
+        });
+    });
+    const { updateStremioPlayback, flushStremioPlayback } = await import("../src/stremio-sync/playback");
+    updateStremioPlayback({ ...resumeData(1016), time_pos: 20 });
+    const stopping = flushStremioPlayback();
+    await vi.advanceTimersByTimeAsync(3999);
+    expect(activeSignal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await stopping;
+    expect(activeSignal?.aborted).toBe(true);
+    expect(trySync).toHaveBeenCalledTimes(1);
+});

@@ -23,9 +23,13 @@ export async function fetchCinemetaLibraryPreview(
     imdbId: string,
     type: "series" | "movie",
     videoId: string,
+    signal?: AbortSignal,
 ): Promise<CinemetaLibraryPreview | null> {
     if (!/^tt\d+$/.test(imdbId)) return null;
-    const { data } = await axios.get(`${CINEMETA_BASE_URL}/meta/${type}/${imdbId}.json`, { timeout: 5_000 });
+    const { data } = await axios.get(`${CINEMETA_BASE_URL}/meta/${type}/${imdbId}.json`, {
+        timeout: 5_000,
+        ...(signal ? { signal } : {}),
+    });
     const meta = data?.meta;
     if (meta?.id !== imdbId || meta.type !== type || typeof meta.name !== "string" || !meta.name.trim()) return null;
     if (

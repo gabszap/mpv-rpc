@@ -2,6 +2,7 @@
 
 import { checkServer, revokeChangedStremioProfile } from "./bridge-api.js";
 import { log } from "./logging.js";
+import { readActiveStremioProfile, sameStremioProfile } from "./profile-auth.js";
 import { showBridgeConnectedToast } from "./toasts.js";
 
 // ==================== BRIDGE CONNECTION POLLING ====================
@@ -9,41 +10,54 @@ import { showBridgeConnectedToast } from "./toasts.js";
 // Shows a toast only on the offline -> online transition to avoid spam.
 // The interval runs for the lifetime of the page.
 let bridgePollInterval = null;
+let profilePollInterval = null;
 
 let wasBridgeOnline = false;
+let lastProfile = null;
+
+function checkLocalProfile() {
+    const profile = readActiveStremioProfile();
+    if (sameStremioProfile(profile, lastProfile)) return;
+    lastProfile = profile;
+    void revokeChangedStremioProfile();
+}
+
 function onProfileStorageChanged(event) {
-    if (event.key === "profile" || event.key === null) void revokeChangedStremioProfile();
+    if (event.key === "profile" || event.key === null) checkLocalProfile();
+}
+
+async function pollBridge() {
+    void revokeChangedStremioProfile();
+    const poll = bridgePollInterval;
+    const isOnline = await checkServer();
+    if (bridgePollInterval !== poll) return;
+    log(`[BridgePoll] Tick: isOnline=${isOnline}, wasBridgeOnline=${wasBridgeOnline}`);
+    if (isOnline && !wasBridgeOnline) showBridgeConnectedToast();
+    wasBridgeOnline = isOnline;
 }
 
 export function startBridgePolling() {
-    if (bridgePollInterval) return; // already running
+    if (bridgePollInterval !== null) return;
+    lastProfile = readActiveStremioProfile();
     window.addEventListener("storage", onProfileStorageChanged);
+    window.addEventListener("focus", checkLocalProfile);
+    profilePollInterval = setInterval(checkLocalProfile, 1000);
+    bridgePollInterval = setInterval(pollBridge, 10000);
     void revokeChangedStremioProfile();
 
-    // Seed the initial state BEFORE starting the interval to avoid a race
-    // where the first tick fires before we know the true online state.
+    const poll = bridgePollInterval;
     checkServer().then((isOnline) => {
-        wasBridgeOnline = isOnline;
-        log(`[BridgePoll] Initial seed: isOnline=${isOnline}, wasBridgeOnline=${wasBridgeOnline}`);
-
-        bridgePollInterval = setInterval(async () => {
-            void revokeChangedStremioProfile();
-            const isOnline = await checkServer();
-            log(`[BridgePoll] Tick: isOnline=${isOnline}, wasBridgeOnline=${wasBridgeOnline}`);
-            if (isOnline && !wasBridgeOnline) {
-                // Transition: offline -> online
-                log("[BridgePoll] Detected offline -> online transition, showing toast");
-                showBridgeConnectedToast();
-            }
-            wasBridgeOnline = isOnline;
-        }, 10000);
+        if (bridgePollInterval === poll) wasBridgeOnline = isOnline;
     });
 }
 
 export function stopBridgePolling() {
     window.removeEventListener("storage", onProfileStorageChanged);
-    if (bridgePollInterval) {
-        clearInterval(bridgePollInterval);
-        bridgePollInterval = null;
-    }
+    window.removeEventListener("focus", checkLocalProfile);
+    clearInterval(profilePollInterval);
+    clearInterval(bridgePollInterval);
+    profilePollInterval = null;
+    bridgePollInterval = null;
+    lastProfile = null;
+    wasBridgeOnline = false;
 }

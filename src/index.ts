@@ -35,6 +35,7 @@ let isUpdating = false; // Mutex to prevent parallel updates
 let lastMalDiagnosticKey: string | null = null; // Avoid repeating MAL diagnostic logs
 let lastMalSyncSuccessKey: string | null = null; // Avoid repeated MAL success logs
 let stopPromise: Promise<void> | null = null;
+const SHUTDOWN_DEADLINE_MS = 6_000;
 
 async function clearPlaybackSession(reason: "disconnect" | "no-media"): Promise<void> {
     if (reason === "no-media" || !mpv.getConnectionStatus()) {
@@ -445,36 +446,33 @@ async function stopOnce(): Promise<void> {
         updateInterval = null;
     }
     stopSimklPlayback("shutdown");
-    await Promise.all([flushSimklPlayback(), flushStremioPlayback()]);
-
-    // Stop Trakt scrobble on shutdown
-    if (config.trakt.enabled && traktIsAuthenticated()) {
-        try {
-            await stopCurrentScrobble();
-        } catch (e) {
-            console.error("[Trakt] Error stopping scrobble on shutdown:", e);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<void>((resolve) => {
+        timer = setTimeout(() => {
+            console.error("[Main] Shutdown deadline reached while waiting for cleanup");
+            resolve();
+        }, SHUTDOWN_DEADLINE_MS);
+    });
+    const cleanup = Promise.allSettled([
+        flushSimklPlayback(),
+        flushStremioPlayback(),
+        config.trakt.enabled && traktIsAuthenticated() ? stopCurrentScrobble() : undefined,
+        config.settings.discordRpc ? discord.disconnect() : undefined,
+        mpv.clearForcedTitle(),
+    ]);
+    try {
+        const results = await Promise.race([cleanup, deadline]);
+        for (const result of results ?? []) {
+            if (result.status === "rejected") console.error("[Main] Cleanup failed");
         }
-    }
-
-    if (updateInterval) {
-        clearInterval(updateInterval);
-        updateInterval = null;
-    }
-
-    if (consoleRepl) {
-        consoleRepl.close();
+    } finally {
+        clearTimeout(timer);
+        consoleRepl?.close();
         consoleRepl = null;
+        mpv.disconnect();
+        console.log("[Main] Goodbye!");
+        process.exit(0);
     }
-
-    if (config.settings.discordRpc) {
-        await discord.disconnect();
-    }
-    // Clear forced title before disconnecting so MPV returns to normal titles
-    await mpv.clearForcedTitle();
-    mpv.disconnect();
-
-    console.log("[Main] Goodbye!");
-    process.exit(0);
 }
 
 // Handle graceful shutdown

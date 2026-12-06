@@ -605,7 +605,8 @@
   // stremio-mpv-bridge/userscript/src/bridge-api.js
   var bridgeState = { pendingConfig: null };
   var PROFILE_MONITOR_KEY = "mpv-rpc-profile-monitor";
-  var checkingProfile = false;
+  var pendingProfileCheck = null;
+  var checkProfileAgain = false;
   function postProfileStatus(route, data, timeout = 3e3) {
     return new Promise((resolve, reject) => {
       GM_xmlhttpRequest({
@@ -643,9 +644,7 @@
       return null;
     }
   }
-  async function revokeChangedStremioProfile() {
-    if (checkingProfile) return;
-    checkingProfile = true;
+  async function checkPlaybackProfile() {
     try {
       const monitorId = GM_getValue(PROFILE_MONITOR_KEY, null);
       if (!monitorId) return;
@@ -657,9 +656,21 @@
       }
     } catch {
       log("[Bridge] Could not check the playback profile");
-    } finally {
-      checkingProfile = false;
     }
+  }
+  function revokeChangedStremioProfile() {
+    checkProfileAgain = true;
+    pendingProfileCheck ?? (pendingProfileCheck = (async () => {
+      try {
+        do {
+          checkProfileAgain = false;
+          await checkPlaybackProfile();
+        } while (checkProfileAgain);
+      } finally {
+        pendingProfileCheck = null;
+      }
+    })());
+    return pendingProfileCheck;
   }
   function postBridgeConfig(config) {
     return new Promise((resolve, reject) => {
@@ -964,35 +975,49 @@
 
   // stremio-mpv-bridge/userscript/src/bridge-polling.js
   var bridgePollInterval = null;
+  var profilePollInterval = null;
   var wasBridgeOnline = false;
+  var lastProfile = null;
+  function checkLocalProfile() {
+    const profile = readActiveStremioProfile();
+    if (sameStremioProfile(profile, lastProfile)) return;
+    lastProfile = profile;
+    void revokeChangedStremioProfile();
+  }
   function onProfileStorageChanged(event) {
-    if (event.key === "profile" || event.key === null) void revokeChangedStremioProfile();
+    if (event.key === "profile" || event.key === null) checkLocalProfile();
+  }
+  async function pollBridge() {
+    void revokeChangedStremioProfile();
+    const poll = bridgePollInterval;
+    const isOnline = await checkServer();
+    if (bridgePollInterval !== poll) return;
+    log(`[BridgePoll] Tick: isOnline=${isOnline}, wasBridgeOnline=${wasBridgeOnline}`);
+    if (isOnline && !wasBridgeOnline) showBridgeConnectedToast();
+    wasBridgeOnline = isOnline;
   }
   function startBridgePolling() {
-    if (bridgePollInterval) return;
+    if (bridgePollInterval !== null) return;
+    lastProfile = readActiveStremioProfile();
     window.addEventListener("storage", onProfileStorageChanged);
+    window.addEventListener("focus", checkLocalProfile);
+    profilePollInterval = setInterval(checkLocalProfile, 1e3);
+    bridgePollInterval = setInterval(pollBridge, 1e4);
     void revokeChangedStremioProfile();
+    const poll = bridgePollInterval;
     checkServer().then((isOnline) => {
-      wasBridgeOnline = isOnline;
-      log(`[BridgePoll] Initial seed: isOnline=${isOnline}, wasBridgeOnline=${wasBridgeOnline}`);
-      bridgePollInterval = setInterval(async () => {
-        void revokeChangedStremioProfile();
-        const isOnline2 = await checkServer();
-        log(`[BridgePoll] Tick: isOnline=${isOnline2}, wasBridgeOnline=${wasBridgeOnline}`);
-        if (isOnline2 && !wasBridgeOnline) {
-          log("[BridgePoll] Detected offline -> online transition, showing toast");
-          showBridgeConnectedToast();
-        }
-        wasBridgeOnline = isOnline2;
-      }, 1e4);
+      if (bridgePollInterval === poll) wasBridgeOnline = isOnline;
     });
   }
   function stopBridgePolling() {
     window.removeEventListener("storage", onProfileStorageChanged);
-    if (bridgePollInterval) {
-      clearInterval(bridgePollInterval);
-      bridgePollInterval = null;
-    }
+    window.removeEventListener("focus", checkLocalProfile);
+    clearInterval(profilePollInterval);
+    clearInterval(bridgePollInterval);
+    profilePollInterval = null;
+    bridgePollInterval = null;
+    lastProfile = null;
+    wasBridgeOnline = false;
   }
 
   // stremio-mpv-bridge/userscript/src/confirm-modal.js

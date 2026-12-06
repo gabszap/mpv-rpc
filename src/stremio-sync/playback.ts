@@ -42,6 +42,7 @@ let current: Playback | null = null;
 let periodic: Job | null = null;
 const flushes: Job[] = [];
 let worker: Promise<void> | null = null;
+let workerAbort: AbortController | null = null;
 let lastDiagnostic = "";
 let rejectedKey: string | null = null;
 let retryKey: string | null = null;
@@ -260,8 +261,11 @@ function drain(): void {
     if (worker) return;
     clearTimeout(retryTimer);
     retryTimer = undefined;
-    worker = runJobs().finally(() => {
+    const abort = new AbortController();
+    workerAbort = abort;
+    worker = runJobs(abort.signal).finally(() => {
         worker = null;
+        workerAbort = null;
         if (periodic) {
             drain();
         } else if (flushes.length > 0) {
@@ -272,8 +276,8 @@ function drain(): void {
     });
 }
 
-async function runJobs(): Promise<void> {
-    while (flushes.length > 0 || periodic) {
+async function runJobs(signal: AbortSignal): Promise<void> {
+    while (!signal.aborted && (flushes.length > 0 || periodic)) {
         const now = Date.now();
         while (flushes[0] && flushes[0].expiresAt <= now) flushes.shift();
         const firstFlush = flushes[0];
@@ -291,6 +295,7 @@ async function runJobs(): Promise<void> {
         const result = await trySyncStremio(snapshot.data, {
             snapshot,
             flush: job.flush,
+            signal,
             preserveHigherProgress,
             restartFrom: restart?.consumed === false ? restart.point : undefined,
             isCurrent: () =>
@@ -301,6 +306,7 @@ async function runJobs(): Promise<void> {
                 snapshot.data.mpvPlaybackRevision === undefined ||
                 isMpvPlaybackRevisionCurrent(snapshot.data.mpvPlaybackRevision),
         });
+        if (signal.aborted) return;
         const item = snapshot.context?.libraryItemId;
         if (result.status === "error") {
             if (result.authRejected) rejectedKey = snapshot.authKey;
@@ -377,6 +383,7 @@ export function updateStremioPlayback(data: MpvData): void {
     if (accountChanged) {
         invalidatedEpoch++;
         flushes.length = 0;
+        workerAbort?.abort();
         if (rejectedKey !== snapshot.authKey) rejectedKey = null;
     }
     const waitingForResume = resumeInProgress(snapshot);
@@ -430,5 +437,14 @@ export async function flushStremioPlayback(): Promise<void> {
         } finally {
             clearTimeout(timeout);
         }
+    }
+    if (worker || retryTimer) {
+        invalidatedEpoch++;
+        periodic = null;
+        flushes.length = 0;
+        clearTimeout(retryTimer);
+        retryTimer = undefined;
+        workerAbort?.abort();
+        console.log("[Stremio] Shutdown deadline reached before progress sync could be confirmed");
     }
 }

@@ -335,6 +335,8 @@ Set `STREMIO_HISTORY=true` with `STREMIO_SYNC=true` to reconcile the active prof
 
 Stremio Sync verifies that the key from the active Stremio Web profile belongs to the profile that opened the item. After updating the bridge and userscript, reopen the item to bind the profile. A monitored browser tab revokes its playback authorization when the profile changes or signs out. Local playback and AutoFetch can continue while library sync is unavailable.
 
+On a normal exit or an OS shutdown signal, the RPC gives the Stremio queue up to four seconds to finish. If the network stalls, it cancels the active request and reports that the last update could not be confirmed.
+
 > [!IMPORTANT]
 > If you’re looking for playback tracking and integrations (Discord/metadata/MAL), that belongs in the MPV-RPC app, not in this bridge.
 
@@ -705,6 +707,8 @@ Defina `STREMIO_HISTORY=true` junto com `STREMIO_SYNC=true` para conciliar o his
 `STREMIO_LIBRARY_CREATION` define como o Sync trata títulos ausentes no perfil ativo. `off` é o padrão e atualiza apenas os registros existentes. `continue-watching` cria um registro temporário fora da biblioteca. `add-to-library` inclui o título na biblioteca. A criação exige progresso útil pelo bridge, ID IMDb verificado e metadados correspondentes no Cinemeta. Itens removidos manualmente são preservados.
 
 O Stremio Sync verifica se a chave do perfil ativo do Stremio Web corresponde ao perfil que abriu o item. Depois de atualizar o bridge e o userscript, abra o item novamente para vincular o perfil. A aba monitorada revoga a autorização da reprodução ao detectar troca de perfil ou logout. A reprodução local e o AutoFetch continuam disponíveis quando a sincronização da biblioteca estiver suspensa.
+
+No encerramento normal ou por sinal do sistema, o RPC dá até quatro segundos para a fila do Stremio terminar. Se a rede travar, o RPC cancela a requisição ativa e informa que a última gravação ficou sem confirmação.
 
 > [!IMPORTANT]
 > Se você busca acompanhamento da reprodução e integrações (Discord/metadados/MAL), isso deve ficar no app MPV-RPC, não neste bridge.

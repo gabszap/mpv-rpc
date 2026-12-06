@@ -13,7 +13,8 @@ import { isRealImdbId } from "./url-parser.js";
 // and is flushed (re-posted to /config) before any /play call.
 export const bridgeState = { pendingConfig: null };
 const PROFILE_MONITOR_KEY = "mpv-rpc-profile-monitor";
-let checkingProfile = false;
+let pendingProfileCheck = null;
+let checkProfileAgain = false;
 
 function postProfileStatus(route, data, timeout = 3000) {
     return new Promise((resolve, reject) => {
@@ -56,9 +57,7 @@ export async function readPlaylistHistory(profile, { libraryItemId, videoId }) {
     }
 }
 
-export async function revokeChangedStremioProfile() {
-    if (checkingProfile) return;
-    checkingProfile = true;
+async function checkPlaybackProfile() {
     try {
         const monitorId = GM_getValue(PROFILE_MONITOR_KEY, null);
         if (!monitorId) return;
@@ -70,9 +69,22 @@ export async function revokeChangedStremioProfile() {
         }
     } catch {
         log("[Bridge] Could not check the playback profile");
-    } finally {
-        checkingProfile = false;
     }
+}
+
+export function revokeChangedStremioProfile() {
+    checkProfileAgain = true;
+    pendingProfileCheck ??= (async () => {
+        try {
+            do {
+                checkProfileAgain = false;
+                await checkPlaybackProfile();
+            } while (checkProfileAgain);
+        } finally {
+            pendingProfileCheck = null;
+        }
+    })();
+    return pendingProfileCheck;
 }
 
 export function postBridgeConfig(config) {

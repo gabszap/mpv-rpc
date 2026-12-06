@@ -164,8 +164,12 @@ export async function getLibraryItem(
     return readLibraryItem(libraryItemId, authKey, signal, false);
 }
 
-export async function getLibraryItemForCreation(libraryItemId: string, authKey: string): Promise<LibraryItem | null> {
-    return readLibraryItem(libraryItemId, authKey, undefined, true);
+export async function getLibraryItemForCreation(
+    libraryItemId: string,
+    authKey: string,
+    signal?: AbortSignal,
+): Promise<LibraryItem | null> {
+    return readLibraryItem(libraryItemId, authKey, signal, true);
 }
 
 async function readLibraryItem(
@@ -225,7 +229,7 @@ function extractKeyFields(item: LibraryItem): Record<string, unknown> {
     };
 }
 
-export async function putLibraryItem(item: LibraryItem, authKey: string): Promise<void> {
+export async function putLibraryItem(item: LibraryItem, authKey: string, signal?: AbortSignal): Promise<void> {
     if (!item._id.trim()) {
         throw new Error("Stremio library item must include a non-empty _id.");
     }
@@ -236,11 +240,15 @@ export async function putLibraryItem(item: LibraryItem, authKey: string): Promis
 
     appendApiLog({ direction: "put", method: "datastorePut", itemKeyFields: extractKeyFields(item) });
 
-    const result = await requestStremio("datastorePut", {
-        authKey,
-        collection: "libraryItem",
-        changes: [item],
-    });
+    const result = await requestStremio(
+        "datastorePut",
+        {
+            authKey,
+            collection: "libraryItem",
+            changes: [item],
+        },
+        signal,
+    );
     if (!isRecord(result) || result.success !== true) {
         throw new Error("Stremio datastore did not return a successful write acknowledgement.");
     }
