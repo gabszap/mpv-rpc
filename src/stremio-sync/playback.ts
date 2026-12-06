@@ -201,8 +201,12 @@ async function runJobs(): Promise<void> {
             }
             logOnce(
                 `${key}:synced`,
-                `[Stremio] Synced ${result.libraryItemId} at ${Math.round(snapshot.data.percent_pos)}%`,
+                result.progressPreserved
+                    ? `[Stremio] Synced watched history for ${result.libraryItemId} and kept the remote position`
+                    : `[Stremio] Synced ${result.libraryItemId} at ${Math.round(snapshot.data.percent_pos)}%`,
             );
+        } else if (result.reason === "remote-progress-preserved") {
+            logOnce(`${key}:remote-progress-preserved`, `[Stremio] Kept the remote position for ${item}`);
         } else if (!config.syncDryRun && !result.silent) {
             logStremioSkipDetail(result.reason);
         }

@@ -143,6 +143,7 @@ export const config = {
     stremio: {
         enabled: getEnvBool("STREMIO_SYNC", false),
         resume: getEnvBool("STREMIO_RESUME", false),
+        history: getEnvBool("STREMIO_HISTORY", false),
         libraryCreation: getStremioLibraryCreation(),
         syncThreshold: Math.max(1, Math.min(100, parseInt(getEnv("STREMIO_SYNC_THRESHOLD", "85"), 10) || 85)),
         progressIntervalMs: Math.max(30000, parseInt(getEnv("STREMIO_PROGRESS_INTERVAL_MS", "90000"), 10) || 90000),
@@ -368,6 +369,12 @@ export function reloadConfig(): string[] {
     if (config.stremio.libraryCreation !== libraryCreation) {
         changes.push(`STREMIO_LIBRARY_CREATION: ${config.stremio.libraryCreation} -> ${libraryCreation}`);
         config.stremio.libraryCreation = libraryCreation;
+    }
+
+    const newStremioHistory = getEnvBool("STREMIO_HISTORY", false);
+    if (config.stremio.history !== newStremioHistory) {
+        changes.push(`STREMIO_HISTORY: ${config.stremio.history} -> ${newStremioHistory}`);
+        config.stremio.history = newStremioHistory;
     }
 
     const newStremioThreshold = Math.max(1, Math.min(100, parseInt(getEnv("STREMIO_SYNC_THRESHOLD", "85"), 10) || 85));
