@@ -8,6 +8,33 @@ vi.mock("../src/stremio-sync/sync", () => ({
 
 const mockedAxios = vi.mocked(axios);
 
+describe("fetchCinemetaLibraryPreview", () => {
+    const poster = "https://example.test/poster.jpg";
+    const meta = { id: "tt123", type: "series", name: "Example", poster, videos: [{ id: "tt123:1:2" }] };
+
+    it("requires the exact item and episode before returning series metadata", async () => {
+        const { fetchCinemetaLibraryPreview } = await import("../src/stremio-sync/meta");
+        mockedAxios.get.mockResolvedValue({ data: { meta } });
+        await expect(fetchCinemetaLibraryPreview("tt123", "series", "tt123:1:2")).resolves.toEqual({
+            name: "Example",
+            poster,
+            posterShape: "poster",
+        });
+        await expect(fetchCinemetaLibraryPreview("tt123", "series", "tt123:1:1")).resolves.toBeNull();
+        await expect(fetchCinemetaLibraryPreview("tt999", "series", "tt123:1:2")).resolves.toBeNull();
+    });
+
+    it("accepts a matching movie and rejects a non-public poster URL", async () => {
+        const { fetchCinemetaLibraryPreview } = await import("../src/stremio-sync/meta");
+        mockedAxios.get.mockResolvedValue({ data: { meta: { ...meta, type: "movie", posterShape: "landscape" } } });
+        await expect(fetchCinemetaLibraryPreview("tt123", "movie", "tt123")).resolves.toMatchObject({
+            posterShape: "landscape",
+        });
+        mockedAxios.get.mockResolvedValue({ data: { meta: { ...meta, poster: "https://private@example.test/art" } } });
+        await expect(fetchCinemetaLibraryPreview("tt123", "series", "tt123:1:2")).resolves.toBeNull();
+    });
+});
+
 describe("fetchVideoIds", () => {
     beforeEach(() => {
         vi.clearAllMocks();

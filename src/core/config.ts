@@ -7,6 +7,7 @@ import * as dotenv from "dotenv";
 
 export const METADATA_PROVIDERS = ["jikan", "anilist", "kitsu", "tvdb"] as const;
 export type MetadataProvider = (typeof METADATA_PROVIDERS)[number];
+export type StremioLibraryCreation = "off" | "continue-watching" | "add-to-library";
 
 const envPath = path.join(process.cwd(), ".env");
 const dotenvResult = dotenv.config({ path: envPath });
@@ -28,6 +29,11 @@ function getEnv(key: string, fallback: string): string {
 function getEnvBool(key: string, fallback: boolean): boolean {
     const val = getEnv(key, String(fallback));
     return val === "true" || val === "1";
+}
+
+function getStremioLibraryCreation(): StremioLibraryCreation {
+    const mode = getEnv("STREMIO_LIBRARY_CREATION", "off").trim().toLowerCase();
+    return mode === "continue-watching" || mode === "add-to-library" ? mode : "off";
 }
 
 function isMetadataProvider(value: string): value is MetadataProvider {
@@ -137,6 +143,7 @@ export const config = {
     stremio: {
         enabled: getEnvBool("STREMIO_SYNC", false),
         resume: getEnvBool("STREMIO_RESUME", false),
+        libraryCreation: getStremioLibraryCreation(),
         syncThreshold: Math.max(1, Math.min(100, parseInt(getEnv("STREMIO_SYNC_THRESHOLD", "85"), 10) || 85)),
         progressIntervalMs: Math.max(30000, parseInt(getEnv("STREMIO_PROGRESS_INTERVAL_MS", "90000"), 10) || 90000),
     },
@@ -355,6 +362,12 @@ export function reloadConfig(): string[] {
     if (config.stremio.resume !== newStremioResume) {
         changes.push(`STREMIO_RESUME: ${config.stremio.resume} -> ${newStremioResume}`);
         config.stremio.resume = newStremioResume;
+    }
+
+    const libraryCreation = getStremioLibraryCreation();
+    if (config.stremio.libraryCreation !== libraryCreation) {
+        changes.push(`STREMIO_LIBRARY_CREATION: ${config.stremio.libraryCreation} -> ${libraryCreation}`);
+        config.stremio.libraryCreation = libraryCreation;
     }
 
     const newStremioThreshold = Math.max(1, Math.min(100, parseInt(getEnv("STREMIO_SYNC_THRESHOLD", "85"), 10) || 85));

@@ -309,6 +309,10 @@ export function getConnectionStatus(): boolean {
     return isConnected;
 }
 
+export function isMpvPlaybackRevisionCurrent(revision: number): boolean {
+    return isConnected && revision === playbackRevision;
+}
+
 export async function isMpvPlaybackCurrent(data: Pick<MpvData, "mpvPid" | "path">): Promise<boolean> {
     if (!data.mpvPid || !data.path || !isConnected) return false;
     const [pid, currentPath] = await Promise.all([getProperty("pid"), getProperty("path")]);
@@ -320,7 +324,13 @@ export async function seekStremioResumePosition(
     seconds: number,
     isAuthorized: () => boolean,
 ): Promise<boolean> {
-    if (!isConnected || !data.mpvPid || !data.path || data.mpvPlaybackRevision !== playbackRevision) return false;
+    if (
+        !data.mpvPid ||
+        !data.path ||
+        data.mpvPlaybackRevision === undefined ||
+        !isMpvPlaybackRevisionCurrent(data.mpvPlaybackRevision)
+    )
+        return false;
     const [pid, currentPath, playlistPos, time, duration, seeking] = await Promise.all([
         getProperty("pid"),
         getProperty("path"),

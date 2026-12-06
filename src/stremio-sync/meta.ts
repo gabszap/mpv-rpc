@@ -13,6 +13,40 @@ export type VideoInfo = {
     episode: number;
 };
 
+export type CinemetaLibraryPreview = {
+    name: string;
+    poster: string;
+    posterShape: "poster" | "square" | "landscape";
+};
+
+export async function fetchCinemetaLibraryPreview(
+    imdbId: string,
+    type: "series" | "movie",
+    videoId: string,
+): Promise<CinemetaLibraryPreview | null> {
+    if (!/^tt\d+$/.test(imdbId)) return null;
+    const { data } = await axios.get(`${CINEMETA_BASE_URL}/meta/${type}/${imdbId}.json`, { timeout: 5_000 });
+    const meta = data?.meta;
+    if (meta?.id !== imdbId || meta.type !== type || typeof meta.name !== "string" || !meta.name.trim()) return null;
+    if (
+        meta.behaviorHints?.isLive === true ||
+        (type === "movie" &&
+            (videoId !== imdbId ||
+                (meta.behaviorHints?.defaultVideoId && meta.behaviorHints.defaultVideoId !== videoId))) ||
+        (type === "series" &&
+            (!Array.isArray(meta.videos) ||
+                !meta.videos.some((video: { id?: unknown } | null) => video?.id === videoId)))
+    ) {
+        return null;
+    }
+
+    if (typeof meta.poster !== "string") return null;
+    const poster = URL.parse(meta.poster);
+    if (poster?.protocol !== "https:" || poster.username || poster.password) return null;
+    const posterShape = meta.posterShape === "square" || meta.posterShape === "landscape" ? meta.posterShape : "poster";
+    return { name: meta.name.trim(), poster: poster.href, posterShape };
+}
+
 /**
  * Fetch video IDs for a series from the Cinemeta addon.
  * Returns an ordered array of video IDs (season → episode order).

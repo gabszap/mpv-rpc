@@ -161,6 +161,19 @@ export async function getLibraryItem(
     authKey: string,
     signal?: AbortSignal,
 ): Promise<LibraryItem | null> {
+    return readLibraryItem(libraryItemId, authKey, signal, false);
+}
+
+export async function getLibraryItemForCreation(libraryItemId: string, authKey: string): Promise<LibraryItem | null> {
+    return readLibraryItem(libraryItemId, authKey, undefined, true);
+}
+
+async function readLibraryItem(
+    libraryItemId: string,
+    authKey: string,
+    signal: AbortSignal | undefined,
+    requireExplicitAbsence: boolean,
+): Promise<LibraryItem | null> {
     if (!libraryItemId.trim()) {
         throw new Error("Stremio library item id must be a non-empty string.");
     }
@@ -171,11 +184,26 @@ export async function getLibraryItem(
 
     const result = await requestStremio(
         "datastoreGet",
-        { authKey, collection: "libraryItem", ids: [libraryItemId] },
+        {
+            authKey,
+            collection: "libraryItem",
+            ids: [libraryItemId],
+            ...(requireExplicitAbsence ? { all: false } : {}),
+        },
         signal,
     );
 
+    if (requireExplicitAbsence && (!Array.isArray(result) || result.length > 1)) {
+        throw new Error("Stremio datastore did not return an explicit result for the requested item.");
+    }
     const parsed = parseLibraryItem(result, libraryItemId);
+    if (
+        requireExplicitAbsence &&
+        parsed &&
+        (typeof parsed.removed !== "boolean" || typeof parsed.temp !== "boolean" || !parsed.state)
+    ) {
+        throw new Error("Stremio datastore returned an incomplete library item.");
+    }
     appendApiLog({ direction: "parsed", method: "datastoreGet", libraryItemId, found: parsed !== null });
     return parsed;
 }

@@ -33,7 +33,15 @@ export function formatStremioSkipReason(reason: string): string {
     }
 
     if (reason === "library-item-not-found") {
-        return "Stremio datastore returned no library item for the saved libraryItemId; Continue Watching can only update an existing library item.";
+        return "Stremio returned no library item and this playback is not eligible for library creation.";
+    }
+
+    if (reason === "library-creation-metadata-unavailable") {
+        return "the catalog did not confirm the item's metadata and selected video for library creation.";
+    }
+
+    if (reason === "library-item-manually-removed") {
+        return "the item was removed from the Stremio library.";
     }
 
     return reason;

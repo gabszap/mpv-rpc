@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { config } from "../core/config";
+import { config, type StremioLibraryCreation } from "../core/config";
 import type { MpvData } from "../integrations/mpv";
 import {
     getAuthenticatedStremioProfileId,
     getLibraryItem,
+    getLibraryItemForCreation,
     type LibraryItem,
     type LibraryItemState,
     nowTimestamp,
@@ -21,7 +22,8 @@ import {
     getCanonicalStremioIdentity,
     resetPlaybackContextMismatchLogStateForTests,
 } from "./identity";
-import { fetchVideoIds } from "./meta";
+import { createInitialLibraryItem, isLibraryCreationTarget } from "./library-creation";
+import { fetchCinemetaLibraryPreview, fetchVideoIds } from "./meta";
 
 const SYNC_LOG_PATH = path.join(process.cwd(), ".anime_cache", "stremio_sync_log.txt");
 
@@ -57,6 +59,7 @@ type SyncOptions = {
     flush?: boolean;
     isCurrent?: () => boolean;
     checkPlayback?: () => Promise<boolean>;
+    isPlaybackUnchanged?: () => boolean;
 };
 
 const lastProgressSyncByLibraryItem = new Map<string, number>();
@@ -64,6 +67,7 @@ const lastSyncedProgressByPlaybackIdentity = new Map<string, string>();
 const lastProgressIntervalSkipByPlaybackIdentity = new Map<string, string>();
 const watchedMarkByLibraryVideoId = new Set<string>();
 const dryRunContinueWatchingMilestonesByIdentity = new Map<string, Set<number>>();
+const dryRunCreationTargets = new Set<string>();
 const confirmedMtimeByItem = new Map<string, string | undefined>();
 const confirmedCatalogByItem = new Map<string, { watched: string; videoIds: string[] }>();
 let verifiedCredential: { key: string; matches: boolean } | null = null;
@@ -409,6 +413,8 @@ async function tryMarkWatchedWithoutProgressWrite(
     if (!libraryItem || libraryItem._id !== authoritativeContext.libraryItemId) {
         return null;
     }
+    const policy = config.stremio.libraryCreation;
+    if (policy && policy !== "off" && isManuallyRemoved(libraryItem)) return null;
 
     const marked = cloneLibraryItemWithWatchedMark(
         libraryItem,
@@ -479,7 +485,7 @@ function isWriteCurrent(
     options: SyncOptions,
     authKey: string,
     context: StremioPlaybackContext,
-    item: LibraryItem,
+    item?: LibraryItem,
 ): boolean {
     if (options.isCurrent?.() === false || !matchesBoundProfile(getStremioAuth(), authKey, context)) return false;
     const snapshot = options.snapshot;
@@ -488,12 +494,27 @@ function isWriteCurrent(
         if (active?.sessionId !== snapshot.context.sessionId || active.videoId !== snapshot.context.videoId)
             return false;
     }
-    if (!options.snapshot || !item._mtime) return true;
+    if (!options.snapshot || !item?._mtime) return true;
     const modifiedAt = Date.parse(item._mtime);
     return (
         !Number.isFinite(modifiedAt) ||
         modifiedAt < options.snapshot.capturedAt ||
         item._mtime === confirmedMtimeByItem.get(profileItemKey(context))
+    );
+}
+
+function isLibraryCreationCurrent(
+    policy: Exclude<StremioLibraryCreation, "off">,
+    context: StremioPlaybackContext,
+    authKey: string,
+    options: SyncOptions,
+): boolean {
+    return (
+        !config.syncDryRun &&
+        config.stremio.libraryCreation === policy &&
+        options.isPlaybackUnchanged?.() !== false &&
+        getStremioAuth()?.sessionId === context.sessionId &&
+        isWriteCurrent(options, authKey, context)
     );
 }
 
@@ -630,7 +651,8 @@ export async function readStremioResumePosition(
 
     const item = await getLibraryItem(context.libraryItemId, auth.authKey, signal);
     if (signal.aborted || !isStremioResumeCurrent(snapshot)) return null;
-    if (!item || item._id !== context.libraryItemId || item.type !== context.type || item.removed === true) return null;
+    if (!item || item._id !== context.libraryItemId || item.type !== context.type || isManuallyRemoved(item))
+        return null;
     const state = item.state;
     if (!state || state.video_id !== videoId) return null;
     const { timeOffset, duration, watched } = state;
@@ -660,6 +682,30 @@ export async function readStremioResumePosition(
     return timeOffset / 1000;
 }
 
+function isManuallyRemoved(item: LibraryItem): boolean {
+    return item.removed === true && item.temp !== true;
+}
+
+function logDryRunLibraryCreation(data: MpvData, identity: CanonicalStremioIdentity | null): void {
+    const mode = config.stremio.libraryCreation;
+    if (
+        !mode ||
+        mode === "off" ||
+        !identity?.videoId ||
+        !isLibraryCreationTarget(identity.context) ||
+        !hasValidPlaybackProgress(data) ||
+        !hasUsefulContinueWatchingProgress(data) ||
+        data.time_pos > data.duration
+    ) {
+        return;
+    }
+    const { libraryItemId, profileScope } = identity.context;
+    const key = JSON.stringify([profileScope, libraryItemId, identity.videoId, mode]);
+    if (dryRunCreationTargets.has(key)) return;
+    dryRunCreationTargets.add(key);
+    console.log(`[Stremio][dry-run] If absent, create ${libraryItemId} (${identity.videoId}) with ${mode}`);
+}
+
 export async function trySyncStremio(data: MpvData, options: SyncOptions = {}): Promise<StremioSyncResult> {
     data = options.snapshot?.data ?? data;
     const context = options.snapshot ? options.snapshot.context : readStremioPlaybackContext(data);
@@ -673,6 +719,7 @@ export async function trySyncStremio(data: MpvData, options: SyncOptions = {}): 
             console.log(formatPendingDryRunContinueWatchingMessage(pendingDryRunLog));
             rememberDryRunContinueWatchingLog(pendingDryRunLog);
         }
+        logDryRunLibraryCreation(data, canonicalIdentity);
         return { status: "skipped", reason: "dry-run" };
     }
 
@@ -825,17 +872,48 @@ export async function trySyncStremio(data: MpvData, options: SyncOptions = {}): 
         if (!matchesBoundProfile(getStremioAuth(), authKey, authoritativeContext)) {
             return { status: "skipped", reason: "account-changed" };
         }
-        const libraryItem = await getLibraryItem(authoritativeContext.libraryItemId, authKey);
+        let libraryItem = await getLibraryItem(authoritativeContext.libraryItemId, authKey);
         appendSyncLog({
             step: "library-item-fetch",
             found: libraryItem !== null,
             libraryItemId: authoritativeContext.libraryItemId,
         });
+        const policy = config.stremio.libraryCreation;
+        let createdWith: Exclude<StremioLibraryCreation, "off"> | undefined;
         if (!libraryItem) {
-            return { status: "skipped", reason: "library-item-not-found" };
+            if (
+                (policy !== "continue-watching" && policy !== "add-to-library") ||
+                !isLibraryCreationTarget(authoritativeContext) ||
+                data.time_pos > data.duration
+            ) {
+                return { status: "skipped", reason: "library-item-not-found" };
+            }
+            if (!isLibraryCreationCurrent(policy, authoritativeContext, authKey, options)) {
+                return { status: "skipped", reason: "playback-or-remote-state-changed" };
+            }
+            const preview = await fetchCinemetaLibraryPreview(
+                authoritativeContext.libraryItemId,
+                authoritativeContext.type,
+                videoId,
+            );
+            if (!preview) return { status: "skipped", reason: "library-creation-metadata-unavailable" };
+            if (
+                (await options.checkPlayback?.()) === false ||
+                !isLibraryCreationCurrent(policy, authoritativeContext, authKey, options)
+            ) {
+                return { status: "skipped", reason: "playback-or-remote-state-changed" };
+            }
+            if (await getLibraryItemForCreation(authoritativeContext.libraryItemId, authKey)) {
+                return { status: "skipped", reason: "library-item-appeared", silent: true };
+            }
+            libraryItem = createInitialLibraryItem(authoritativeContext, preview, policy, now);
+            createdWith = policy;
         }
         if (libraryItem._id !== authoritativeContext.libraryItemId) {
             return { status: "error", reason: "datastore-item-mismatch" };
+        }
+        if (policy && policy !== "off" && isManuallyRemoved(libraryItem)) {
+            return { status: "skipped", reason: "library-item-manually-removed" };
         }
 
         const originalMtime = libraryItem._mtime;
@@ -865,13 +943,36 @@ export async function trySyncStremio(data: MpvData, options: SyncOptions = {}): 
         });
 
         if (
-            (await options.checkPlayback?.()) === false ||
-            !isWriteCurrent(options, authKey, authoritativeContext, libraryItem)
+            createdWith
+                ? !isLibraryCreationCurrent(createdWith, authoritativeContext, authKey, options)
+                : (await options.checkPlayback?.()) === false ||
+                  !isWriteCurrent(options, authKey, authoritativeContext, libraryItem)
         ) {
             return { status: "skipped", reason: "playback-or-remote-state-changed" };
         }
         await putLibraryItem(updatedItem, authKey);
-        rememberConfirmedMtime(authoritativeContext, updatedItem);
+        let confirmedItem = updatedItem;
+        if (createdWith) {
+            if (!matchesBoundProfile(getStremioAuth(), authKey, authoritativeContext)) {
+                return { status: "skipped", reason: "account-changed" };
+            }
+            const created = await getLibraryItemForCreation(authoritativeContext.libraryItemId, authKey);
+            if (
+                !created ||
+                created.removed !== updatedItem.removed ||
+                created.temp !== updatedItem.temp ||
+                created.state?.video_id !== updatedItem.state?.video_id ||
+                created.state?.timeOffset !== updatedItem.state?.timeOffset ||
+                (marked.changed &&
+                    (created.state?.watched !== updatedItem.state?.watched ||
+                        created.state?.timesWatched !== updatedItem.state?.timesWatched))
+            ) {
+                return { status: "error", reason: "library-creation-not-confirmed" };
+            }
+            confirmedItem = created;
+            appendSyncLog({ step: "library-created", libraryItemId: created._id, policy: createdWith });
+        }
+        rememberConfirmedMtime(authoritativeContext, confirmedItem);
         confirmWatched(watchedMarkKey, marked, authoritativeContext, videoId, videoIds);
         lastProgressSyncByLibraryItem.set(watchedMarkKey, nowMs);
         rememberSyncedProgress(playbackIdentityKey, progressKey);
@@ -889,6 +990,7 @@ export function resetStremioSyncStateForTests(): void {
     lastProgressIntervalSkipByPlaybackIdentity.clear();
     watchedMarkByLibraryVideoId.clear();
     dryRunContinueWatchingMilestonesByIdentity.clear();
+    dryRunCreationTargets.clear();
     confirmedMtimeByItem.clear();
     confirmedCatalogByItem.clear();
     verifiedCredential = null;

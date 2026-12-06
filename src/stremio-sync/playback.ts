@@ -1,5 +1,10 @@
 import { config } from "../core/config";
-import { isMpvPlaybackCurrent, type MpvData, seekStremioResumePosition } from "../integrations/mpv";
+import {
+    isMpvPlaybackCurrent,
+    isMpvPlaybackRevisionCurrent,
+    type MpvData,
+    seekStremioResumePosition,
+} from "../integrations/mpv";
 import { getCanonicalStremioIdentity } from "./identity";
 import { logStremioSkipDetail } from "./logging";
 import {
@@ -162,6 +167,10 @@ async function runJobs(): Promise<void> {
             isCurrent: () =>
                 config.stremio.enabled && invalidatedEpoch === epoch && (job.flush || current?.key === key),
             checkPlayback: async () => job.flush || !snapshot.data.mpvPid || isMpvPlaybackCurrent(snapshot.data),
+            isPlaybackUnchanged: () =>
+                job.flush ||
+                snapshot.data.mpvPlaybackRevision === undefined ||
+                isMpvPlaybackRevisionCurrent(snapshot.data.mpvPlaybackRevision),
         });
         const item = snapshot.context?.libraryItemId;
         if (result.status === "error") {
