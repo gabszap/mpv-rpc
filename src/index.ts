@@ -15,8 +15,7 @@ import * as mpv from "./integrations/mpv";
 import { authorize, getUsername, isAuthenticated, syncEpisodeDetailed } from "./mal-sync/sync";
 import { authorize as simklAuthorize, isAuthenticated as simklIsAuthenticated } from "./simkl-sync/auth";
 import { flushSimklPlayback, reloadSimklPlayback, stopSimklPlayback, updateSimklPlayback } from "./simkl-sync/sync";
-import { logStremioSkipDetail } from "./stremio-sync/logging";
-import { trySyncStremio } from "./stremio-sync/sync";
+import { flushStremioPlayback, stopStremioPlayback, updateStremioPlayback } from "./stremio-sync/playback";
 import { getUser } from "./trakt-sync/api";
 import { authorize as traktAuthorize, isAuthenticated as traktIsAuthenticated } from "./trakt-sync/auth";
 import { stopCurrentScrobble, tryScrobble } from "./trakt-sync/sync";
@@ -28,17 +27,16 @@ let _isRunning = false;
 let isUpdating = false; // Mutex to prevent parallel updates
 let lastMalDiagnosticKey: string | null = null; // Avoid repeating MAL diagnostic logs
 let lastMalSyncSuccessKey: string | null = null; // Avoid repeated MAL success logs
-let lastStremioDiagnosticKey: string | null = null; // Avoid repeating Stremio diagnostic logs
-let lastStremioSyncSuccessKey: string | null = null; // Avoid repeated Stremio success logs
 let stopPromise: Promise<void> | null = null;
 
 async function clearPlaybackSession(reason: "disconnect" | "no-media"): Promise<void> {
-    if (reason === "no-media" || !mpv.getConnectionStatus()) stopSimklPlayback(reason);
+    if (reason === "no-media" || !mpv.getConnectionStatus()) {
+        stopSimklPlayback(reason);
+        stopStremioPlayback();
+    }
     await discord.clearActivity();
     lastMalDiagnosticKey = null;
     lastMalSyncSuccessKey = null;
-    lastStremioDiagnosticKey = null;
-    lastStremioSyncSuccessKey = null;
 
     if (!config.trakt.enabled || !traktIsAuthenticated()) {
         return;
@@ -57,15 +55,6 @@ function logMalDiagnostic(key: string, message: string): void {
     }
 
     lastMalDiagnosticKey = key;
-    console.log(message);
-}
-
-function logStremioDiagnostic(key: string, message: string): void {
-    if (lastStremioDiagnosticKey === key) {
-        return;
-    }
-
-    lastStremioDiagnosticKey = key;
     console.log(message);
 }
 
@@ -172,6 +161,7 @@ async function update(): Promise<void> {
         }
 
         updateSimklPlayback(data);
+        updateStremioPlayback(data);
 
         // Update episode context for the REPL (for manual override tracking)
         if (consoleRepl) {
@@ -264,42 +254,7 @@ async function update(): Promise<void> {
             }
         }
 
-        // Stremio sync - conservative Continue Watching progress only
-        if (config.stremio.enabled) {
-            try {
-                const result = await trySyncStremio(data);
-                if (result.status === "error") {
-                    logStremioDiagnostic(
-                        `${data.filename}:error:${result.reason}`,
-                        `[Stremio] Continue Watching sync failed: ${result.reason}`,
-                    );
-                } else if (result.status === "skipped") {
-                    if (!config.syncDryRun && !result.silent) {
-                        logStremioDiagnostic(
-                            `${data.filename}:skip:${result.reason}`,
-                            `[Stremio] Continue Watching skipped at ${Math.round(data.percent_pos)}%: ${result.reason}`,
-                        );
-                    }
-                    logStremioSkipDetail(result.reason);
-                } else if (result.status === "synced") {
-                    const syncKey = `${data.filename}:${result.libraryItemId}`;
-                    if (lastStremioSyncSuccessKey !== syncKey) {
-                        console.log(
-                            `[Stremio] Continue Watching synced: ${data.series_title} (${Math.round(data.percent_pos)}%)`,
-                        );
-                        lastStremioSyncSuccessKey = syncKey;
-                    }
-                    lastStremioDiagnosticKey = null;
-                }
-            } catch (e) {
-                console.error("[Stremio] Sync error:", e);
-            }
-        } else {
-            logStremioDiagnostic("disabled", "[Stremio] Sync disabled");
-        }
-
-        // Auto-fetch: check if we should fetch next episodes
-        await checkAndTriggerAutoFetch(data);
+        void checkAndTriggerAutoFetch(data);
     } catch (e) {
         console.error("[Main] Update error:", e);
     } finally {
@@ -476,7 +431,7 @@ async function stopOnce(): Promise<void> {
         updateInterval = null;
     }
     stopSimklPlayback("shutdown");
-    await flushSimklPlayback();
+    await Promise.all([flushSimklPlayback(), flushStremioPlayback()]);
 
     // Stop Trakt scrobble on shutdown
     if (config.trakt.enabled && traktIsAuthenticated()) {

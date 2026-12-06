@@ -311,7 +311,13 @@ Fix:
 The Bridge server is intentionally minimal.
 
 - `GET /health` — status check
-- `POST /play` — open one or more items in MPV
+- `POST /play` — open one or more items in MPV and register their playback context
+- `POST /config` — save userscript settings
+- `POST /auto-fetch` — queue upcoming episodes for the active playback session
+
+For playback diagnostics, record the session ID, library item ID, video ID and the installed userscript version. With `DEBUG=true`, MPV-RPC writes details to `.anime_cache/stremio_sync_log.txt` and `.anime_cache/stremio_api_log.txt`. Use `SYNC_DRY_RUN=true` to preview the RPC's library updates and AutoFetch requests without sending them. Keep tokens and signed stream URLs out of shared logs.
+
+Stremio Sync reads the library before updating it and preserves the remote watched field when a catalog change prevents a reliable mapping. A simultaneous write from another Stremio client can still race that update.
 
 > [!IMPORTANT]
 > If you’re looking for playback tracking and integrations (Discord/metadata/MAL), that belongs in the MPV-RPC app, not in this bridge.
@@ -660,7 +666,13 @@ Correção:
 O servidor do bridge é propositalmente minimalista.
 
 - `GET /health` — checagem de status
-- `POST /play` — abre um ou mais itens no MPV
+- `POST /play` — abre um ou mais itens no MPV e registra o contexto de reprodução
+- `POST /config` — salva as configurações do userscript
+- `POST /auto-fetch` — enfileira próximos episódios para a sessão ativa
+
+Para diagnosticar a reprodução, anote o ID da sessão, o ID do item da biblioteca, o ID do vídeo e a versão instalada do userscript. Com `DEBUG=true`, os detalhes ficam em `.anime_cache/stremio_sync_log.txt` e `.anime_cache/stremio_api_log.txt`. Use `SYNC_DRY_RUN=true` para ver as atualizações de biblioteca e as requisições do AutoFetch que o RPC faria. Ao compartilhar logs, remova tokens e URLs assinadas.
+
+O Stremio Sync consulta a biblioteca antes de gravar e preserva o campo de assistidos quando uma mudança no catálogo impede mapear os episódios com segurança. Uma gravação simultânea de outro cliente Stremio ainda pode concorrer com essa atualização.
 
 > [!IMPORTANT]
 > Se você busca acompanhamento da reprodução e integrações (Discord/metadados/MAL), isso deve ficar no app MPV-RPC, não neste bridge.
