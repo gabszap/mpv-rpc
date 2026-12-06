@@ -19,7 +19,7 @@ export type VideoInfo = {
  * Returns null if the fetch fails or no videos are found.
  */
 export async function fetchVideoIds(imdbId: string): Promise<string[] | null> {
-    if (!imdbId?.startsWith("tt")) {
+    if (!/^tt\d+$/.test(imdbId)) {
         return null;
     }
 
@@ -36,7 +36,13 @@ export async function fetchVideoIds(imdbId: string): Promise<string[] | null> {
             validateStatus: () => true,
         });
 
-        if (response.status !== 200 || !response.data?.meta?.videos) {
+        const info = response.data?.meta;
+        if (
+            response.status !== 200 ||
+            !Array.isArray(info?.videos) ||
+            (info.id !== undefined && info.id !== imdbId) ||
+            (info.type !== undefined && info.type !== "series")
+        ) {
             appendSyncLog({
                 step: "meta-fetch",
                 result: "failed",
@@ -47,8 +53,8 @@ export async function fetchVideoIds(imdbId: string): Promise<string[] | null> {
             return null;
         }
 
-        const videos: VideoInfo[] = response.data.meta.videos
-            .filter((v: { id?: string }) => typeof v.id === "string" && v.id.length > 0)
+        const videos: VideoInfo[] = info.videos
+            .filter((v: { id?: string } | null) => typeof v?.id === "string" && v.id.startsWith(`${imdbId}:`))
             .map((v: { id: string; title?: string; season?: number; episode?: number }) => ({
                 id: v.id,
                 title: v.title ?? null,
@@ -66,6 +72,7 @@ export async function fetchVideoIds(imdbId: string): Promise<string[] | null> {
             timestamp: new Date().toISOString(),
         });
 
+        if (new Set(videoIds).size !== videoIds.length) return null;
         if (videoIds.length > 0) {
             videoIdCache.set(imdbId, { videoIds, fetchedAt: Date.now() });
         }

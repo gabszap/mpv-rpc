@@ -11,6 +11,9 @@ export type MarkWatchedResult = {
     changed: boolean;
 };
 
+const MAX_VIDEO_COUNT = 100_000;
+const MAX_BITSET_BYTES = Math.ceil(MAX_VIDEO_COUNT / 8);
+
 /**
  * Decode a Stremio `watched` field string into structured data.
  *
@@ -20,6 +23,15 @@ export type MarkWatchedResult = {
  * zlib compression uses flate2 (standard zlib), fallback to raw deflate.
  */
 export function decodeWatched(watched: string, videoCount: number): DecodedWatched {
+    const { anchorVideoId, anchorLength, bytes } = readWatched(watched);
+    if (!Number.isSafeInteger(videoCount) || videoCount < 0 || videoCount > MAX_VIDEO_COUNT) {
+        throw new Error("Invalid watched video count");
+    }
+    const watchedEpisodes = Array.from({ length: videoCount }, (_, i) => isSet(bytes, i));
+    return { anchorVideoId, anchorLength, watchedEpisodes };
+}
+
+function readWatched(watched: string): { anchorVideoId: string; anchorLength: number; bytes: Buffer } {
     if (typeof watched !== "string" || watched.length === 0) {
         throw new Error("watched must be a non-empty string");
     }
@@ -33,7 +45,6 @@ export function decodeWatched(watched: string, videoCount: number): DecodedWatch
 
     const prefix = watched.substring(0, lastColon);
     const base64Part = watched.substring(lastColon + 1);
-
     // Split prefix into anchorVideoId and anchorLength
     const secondLastColon = prefix.lastIndexOf(":");
     if (secondLastColon === -1) {
@@ -46,6 +57,12 @@ export function decodeWatched(watched: string, videoCount: number): DecodedWatch
     if (anchorVideoId.length === 0) {
         throw new Error("anchorVideoId must not be empty");
     }
+    if (
+        base64Part.length > (MAX_BITSET_BYTES + 100) * 2 ||
+        !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(base64Part)
+    ) {
+        throw new Error("Invalid watched base64");
+    }
 
     // Decode base64 → zlib → bit array
     const compressed = Buffer.from(base64Part, "base64");
@@ -55,19 +72,7 @@ export function decodeWatched(watched: string, videoCount: number): DecodedWatch
 
     const bytes = inflateBitset(compressed);
 
-    // Convert bytes to boolean array (LSB-first within each byte)
-    const watchedEpisodes: boolean[] = [];
-    for (let i = 0; i < videoCount; i++) {
-        const byteIndex = Math.floor(i / 8);
-        const bitIndex = i % 8;
-        if (byteIndex < bytes.length) {
-            watchedEpisodes.push(((bytes[byteIndex] >> bitIndex) & 1) !== 0);
-        } else {
-            watchedEpisodes.push(false);
-        }
-    }
-
-    return { anchorVideoId, anchorLength, watchedEpisodes };
+    return { anchorVideoId, anchorLength, bytes };
 }
 
 /**
@@ -108,43 +113,29 @@ export function markEpisodeWatched(
     videoCount: number,
     videoId: string,
     videoIds: string[],
+    previousVideoIds?: string[],
 ): MarkWatchedResult {
+    validateVideoList(videoCount, videoIds);
     const videoIndex = videoIds.indexOf(videoId);
     if (videoIndex === -1) {
         throw new Error(`Video ID "${videoId}" not found in video list`);
     }
 
-    // No existing watched field — create a fresh one
-    if (!watched || watched.length === 0) {
-        const watchedEpisodes = new Array(videoCount).fill(false);
-        watchedEpisodes[videoIndex] = true;
-        return {
-            watched: encodeWatched({
-                anchorVideoId: videoId,
-                anchorLength: videoIndex + 1,
-                watchedEpisodes,
-            }),
-            changed: true,
-        };
-    }
-
-    const decoded = decodeWatched(watched, videoCount);
-
-    // Already watched — nothing to do
-    if (decoded.watchedEpisodes[videoIndex]) {
+    const watchedEpisodes = watched
+        ? alignWatched(watched, videoIds, previousVideoIds)
+        : Array<boolean>(videoCount).fill(false);
+    if (watched && watchedEpisodes[videoIndex]) {
         return { watched, changed: false };
     }
 
-    decoded.watchedEpisodes[videoIndex] = true;
-
-    // The anchor is the "last watched" episode — the one being marked now
-    const newAnchorIndex = videoIndex;
+    watchedEpisodes[videoIndex] = true;
+    const newAnchorIndex = watchedEpisodes.lastIndexOf(true);
 
     return {
         watched: encodeWatched({
             anchorVideoId: videoIds[newAnchorIndex],
             anchorLength: newAnchorIndex + 1,
-            watchedEpisodes: decoded.watchedEpisodes,
+            watchedEpisodes,
         }),
         changed: true,
     };
@@ -169,17 +160,57 @@ export function isEpisodeWatched(
     }
 
     try {
-        const decoded = decodeWatched(watched, videoCount);
-        return decoded.watchedEpisodes[videoIndex] ?? false;
+        validateVideoList(videoCount, videoIds);
+        return alignWatched(watched, videoIds)[videoIndex];
     } catch {
         return false;
     }
 }
 
-// ── Private helpers ──────────────────────────────────────────────────
+function validateVideoList(videoCount: number, videoIds: string[]): void {
+    if (
+        videoCount !== videoIds.length ||
+        videoCount > MAX_VIDEO_COUNT ||
+        videoIds.some((id) => !id) ||
+        new Set(videoIds).size !== videoCount
+    ) {
+        throw new Error("Invalid or ambiguous watched video list");
+    }
+}
+
+function isSet(bytes: Buffer, index: number): boolean {
+    return index >= 0 && index < bytes.length * 8 && ((bytes[index >> 3] >> (index % 8)) & 1) === 1;
+}
+
+function alignWatched(watched: string, videoIds: string[], previousVideoIds?: string[]): boolean[] {
+    const { anchorVideoId, anchorLength, bytes } = readWatched(watched);
+    const aligned = Array<boolean>(videoIds.length).fill(false);
+    if (!bytes.some((byte) => byte !== 0)) return aligned;
+
+    const anchorIndex = videoIds.indexOf(anchorVideoId);
+    const oldAnchorIndex = anchorLength - 1;
+    if (anchorIndex < 0 || !isSet(bytes, oldAnchorIndex)) {
+        throw new Error("Cannot validate watched anchor against the video list");
+    }
+    const shift = anchorIndex - oldAnchorIndex;
+    if (previousVideoIds && previousVideoIds[oldAnchorIndex] !== anchorVideoId) {
+        throw new Error("The previous watched catalog conflicts with the anchor");
+    }
+    const positions = previousVideoIds ? new Map(videoIds.map((id, index) => [id, index])) : null;
+    for (let index = 0; index < bytes.length * 8; index++) {
+        if (!isSet(bytes, index)) continue;
+        if (!positions && shift !== 0 && index !== oldAnchorIndex) {
+            throw new Error("Watched anchor changed without a verified previous catalog");
+        }
+        const target = positions && previousVideoIds ? (positions.get(previousVideoIds[index]) ?? -1) : index + shift;
+        if (target < 0 || target >= videoIds.length) throw new Error("Watched anchor would discard history");
+        aligned[target] = true;
+    }
+    return aligned;
+}
 
 function parseNonNegativeInteger(rawValue: string, fieldName: string): number {
-    const parsed = Number.parseInt(rawValue, 10);
+    const parsed = /^\d+$/.test(rawValue) ? Number(rawValue) : NaN;
     if (!Number.isSafeInteger(parsed) || parsed < 0) {
         throw new Error(`Invalid Stremio watched ${fieldName}.`);
     }
@@ -188,8 +219,8 @@ function parseNonNegativeInteger(rawValue: string, fieldName: string): number {
 
 function inflateBitset(compressed: Buffer): Buffer {
     try {
-        return inflateSync(compressed);
+        return inflateSync(compressed, { maxOutputLength: MAX_BITSET_BYTES });
     } catch {
-        return inflateRawSync(compressed);
+        return inflateRawSync(compressed, { maxOutputLength: MAX_BITSET_BYTES });
     }
 }

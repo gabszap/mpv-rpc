@@ -80,8 +80,8 @@ describe("Stremio sync MVP", () => {
             episodesInSeason: 12,
         });
         vi.mocked(meta.fetchVideoIds).mockResolvedValue(null);
-        vi.mocked(api.getLibraryItem).mockResolvedValue({
-            _id: "tt1234567",
+        vi.mocked(api.getLibraryItem).mockImplementation(async (_id) => ({
+            _id,
             _mtime: "2026-03-15T10:00:00.000Z",
             state: {
                 timeWatched: 111,
@@ -90,7 +90,7 @@ describe("Stremio sync MVP", () => {
                 flaggedWatched: 1,
                 watched: "existing-watched",
             },
-        });
+        }));
         vi.mocked(api.putLibraryItem).mockResolvedValue();
     });
 
@@ -99,6 +99,23 @@ describe("Stremio sync MVP", () => {
 
         await expect(trySyncStremio(createMpvData())).resolves.toEqual({ status: "skipped", reason: "missing-auth" });
         expect(api.getLibraryItem).not.toHaveBeenCalled();
+    });
+
+    it("retries a watched mark after the datastore write fails", async () => {
+        const data = createMpvData({ percent_pos: 95 });
+        vi.mocked(meta.fetchVideoIds).mockResolvedValue(["tt1234567:1:1", "tt1234567:1:2"]);
+        vi.mocked(api.getLibraryItem).mockResolvedValue({
+            _id: "tt1234567",
+            state: { times_watched: 3 },
+        });
+        vi.mocked(api.putLibraryItem).mockRejectedValueOnce(new Error("connection closed"));
+
+        await expect(trySyncStremio(data)).resolves.toMatchObject({ status: "error" });
+        await expect(trySyncStremio(data)).resolves.toMatchObject({ status: "synced" });
+        expect(vi.mocked(api.putLibraryItem).mock.calls[1]?.[0].state).toMatchObject({
+            times_watched: 4,
+            watched: expect.any(String),
+        });
     });
 
     it("skips when context is missing or invalid", async () => {
@@ -141,6 +158,21 @@ describe("Stremio sync MVP", () => {
         });
 
         expect(api.putLibraryItem).toHaveBeenCalledTimes(1);
+    });
+
+    it("flushes the last verified snapshot during the progress interval after the bridge context changes", async () => {
+        const data = createMpvData({ percent_pos: 55, time_pos: 140 });
+        const snapshot = {
+            data,
+            context: vi.mocked(context.readStremioPlaybackContext).getMockImplementation()?.(data) ?? null,
+            authKey: "auth-key",
+            capturedAt: Date.now(),
+        };
+        await trySyncStremio(createMpvData());
+        vi.mocked(context.readStremioPlaybackContext).mockReturnValue(null);
+        await expect(trySyncStremio(data, { snapshot, flush: true })).resolves.toMatchObject({ status: "synced" });
+        const [item] = vi.mocked(api.putLibraryItem).mock.calls[1];
+        expect(item.state).toMatchObject({ timeOffset: 140000, video_id: "tt1234567:1:2" });
     });
 
     it("silently skips repeated unchanged progress after a successful progress write", async () => {
