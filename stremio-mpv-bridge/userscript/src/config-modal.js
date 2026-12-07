@@ -365,19 +365,19 @@ export function createConfigModal() {
             .mpv-library-group { position: relative; }
             .mpv-library-heading { display: flex; align-items: center; margin-bottom: 8px; gap: 4px; }
             .mpv-library-heading .mpv-label { margin: 0; }
-            #stremio-mpv-modal .mpv-library-help-trigger {
+            #stremio-mpv-modal .mpv-library-help summary {
                 width: 20px; height: 20px; padding: 0; margin: 0 0 0 4px;
-                border: 0; line-height: 20px;
+                border: 0; line-height: 20px; cursor: pointer; list-style: none;
             }
-            .mpv-library-help-trigger:focus-visible { outline: 2px solid #a78bfa; outline-offset: 2px; }
+            .mpv-library-help summary::-webkit-details-marker { display: none; }
+            .mpv-library-help summary:focus-visible { outline: 2px solid #a78bfa; outline-offset: 2px; }
             .mpv-library-tooltip {
                 position: absolute; inset: calc(100% + 4px) 0 auto;
-                z-index: 1; visibility: hidden; padding: 12px; border-radius: 8px;
+                z-index: 1; padding: 12px; border-radius: 8px;
                 background: #232126; color: #eee; border: 1px solid rgba(139, 92, 246, 0.4);
                 font-size: 12px; line-height: 1.5;
             }
-            .mpv-library-group:has(.mpv-library-help-trigger:is(:hover, :focus)) .mpv-library-tooltip,
-            .mpv-library-tooltip:hover { visibility: visible; }
+            .mpv-library-tooltip div + div { margin-top: 4px; }
         </style>
         <div class="mpv-modal-content">
             <div class="mpv-modal-header">
@@ -525,7 +525,14 @@ export function createConfigModal() {
                     <div class="mpv-form-group mpv-library-group">
                         <div class="mpv-library-heading">
                             <label class="mpv-label" for="mpv-stremio-library">Library Management</label>
-                            <button type="button" class="mpv-tooltip-help mpv-library-help-trigger" aria-label="About Library Management" aria-describedby="mpv-library-tooltip">?</button>
+                            <details class="mpv-library-help">
+                                <summary class="mpv-tooltip-help" aria-label="About Library Management">?</summary>
+                                <div class="mpv-library-tooltip">
+                                    <div><strong>Do not create</strong> only updates existing entries.</div>
+                                    <div><strong>Create in Continue Watching</strong> saves progress without adding the title to your library.</div>
+                                    <div><strong>Add to library</strong> also saves the title to your library.</div>
+                                </div>
+                            </details>
                         </div>
                         <select id="mpv-stremio-library" class="mpv-input" aria-describedby="mpv-library-help">
                             <option value="off" ${stremio.libraryCreation === "off" ? "selected" : ""}>Do not create</option>
@@ -533,11 +540,6 @@ export function createConfigModal() {
                             <option value="add-to-library" ${stremio.libraryCreation === "add-to-library" ? "selected" : ""}>Add to library</option>
                         </select>
                         <div class="mpv-help" id="mpv-library-help">For verified IMDb titles missing from your library when Stremio sync is enabled.</div>
-                        <div class="mpv-library-tooltip" id="mpv-library-tooltip" role="tooltip">
-                            <strong>Do not create</strong> only updates existing entries.
-                            <strong>Create in Continue Watching</strong> saves progress without adding the title to your library.
-                            <strong>Add to library</strong> also saves the title to your library.
-                        </div>
                     </div>
                     <div class="mpv-form-group">
                         <label class="mpv-label">Debug Mode</label>
@@ -742,6 +744,7 @@ export function createConfigModal() {
     const tabPanels = modal.querySelectorAll(".mpv-tab-panel");
     const providerDropdown = modal.querySelector("#mpv-provider-dropdown");
     const dropdownOverlay = modal.querySelector("#mpv-dropdown-overlay");
+    const libraryHelp = modal.querySelector(".mpv-library-help");
 
     const switchTab = (tabName) => {
         tabButtons.forEach((button) => {
@@ -754,6 +757,7 @@ export function createConfigModal() {
             panel.classList.toggle("mpv-active", panel.dataset.tabPanel === tabName);
         });
         modal.querySelector(".mpv-modal-body").scrollTop = 0;
+        libraryHelp.open = false;
 
         providerDropdown?.classList.remove("show");
         dropdownOverlay?.classList.remove("show");
@@ -873,6 +877,11 @@ export function createConfigModal() {
         if (e.key === "Escape") {
             e.preventDefault();
             e.stopPropagation();
+            if (libraryHelp.open) {
+                libraryHelp.open = false;
+                libraryHelp.querySelector("summary").focus();
+                return;
+            }
             attemptClose();
         }
     };
@@ -1295,8 +1304,8 @@ export function createConfigModal() {
         });
     });
 
-    // Remove provider buttons (delegated)
     modal.addEventListener("click", (e) => {
+        if (libraryHelp.open && !libraryHelp.contains(e.target)) libraryHelp.open = false;
         const removeBtn = e.target.closest(".mpv-remove-provider");
         if (removeBtn) {
             const item = removeBtn.closest(".mpv-provider-item");
