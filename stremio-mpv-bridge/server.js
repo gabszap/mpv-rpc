@@ -56,7 +56,11 @@ try {
 
 const app = express();
 const PORT = process.env.PORT || 9632;
-const MPV_PATH = process.env.MPV_PATH || "mpv";
+const configuredMpvPath = process.env.MPV_PATH || "mpv";
+// On Windows, the bare command can resolve to mpv.com. That launcher reports
+// a different PID from the player, so it cannot bind the Stremio playback session.
+const MPV_PATH =
+    process.platform === "win32" && /^mpv(?:\.com)?$/i.test(configuredMpvPath) ? "mpv.exe" : configuredMpvPath;
 
 // MPV IPC pipe path — OS-specific default, overridable via env
 function getDefaultMpvPipePath() {

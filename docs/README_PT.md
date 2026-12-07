@@ -201,7 +201,7 @@ Copie `.env.example` para `.env` e ajuste apenas o que precisar. Valores ausente
 | Variável | Padrão | Descrição |
 | --- | --- | --- |
 | `MPV_IPC_PATH` | Windows: `\\.\pipe\mpv`<br>Unix: `/tmp/mpv-socket` | Caminho do IPC compartilhado pelo app RPC e pelo bridge |
-| `MPV_PATH` | `mpv` | Caminho do executável do MPV usado pelo bridge |
+| `MPV_PATH` | `mpv.exe` no Windows, `mpv` nos demais sistemas | Caminho do executável do MPV usado pelo bridge |
 | `PORT` | `9632` | Porta do servidor do bridge |
 
 Se você mudar `PORT`, atualize `CONFIG.SERVER_URL` em `stremio-mpv-bridge/userscript/src/constants.js` e rode `npm run build:userscript` para regenerar o `stremio-mpv-bridge/stremio-mpv.user.js`, de modo que o userscript aponte para a mesma URL do bridge.

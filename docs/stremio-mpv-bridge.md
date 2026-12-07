@@ -189,7 +189,7 @@ npm run bridge
 The bridge server reads:
 
 - `PORT` — server port (default: `9632`)
-- `MPV_PATH` — full path to your MPV executable
+- `MPV_PATH` — full path to your MPV executable. The default is `mpv.exe` on Windows and `mpv` on other platforms. On Windows, point to `mpv.exe` so the bridge can match the player PID over IPC.
   - default in code: `"mpv"` (resolves via system `PATH` on Linux/macOS; Windows users should set it explicitly)
 
 > [!TIP]
@@ -568,7 +568,7 @@ npm run bridge
 O servidor do bridge lê:
 
 - `PORT` — porta do servidor (padrão: `9632`)
-- `MPV_PATH` — caminho completo para o executável do MPV
+- `MPV_PATH` — caminho completo para o executável do MPV. O padrão é `mpv.exe` no Windows e `mpv` nos demais sistemas. No Windows, aponte para `mpv.exe` para o bridge conseguir confirmar o PID do player via IPC.
   - padrão no código: `"mpv"` (resolve via `PATH` do sistema no Linux/macOS; usuários Windows devem definir explicitamente)
 
 > [!TIP]
