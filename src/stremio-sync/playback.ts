@@ -8,6 +8,7 @@ import {
 } from "../integrations/mpv";
 import { getCanonicalStremioIdentity } from "./identity";
 import { logStremioSkipDetail } from "./logging";
+import { getStremioPlaybackSettings } from "./settings";
 import {
     captureStremioPlayback,
     isStremioResumeCurrent,
@@ -91,7 +92,7 @@ function capturePlayback(data: MpvData): Playback {
 }
 
 export function prepareStremioResume(data: MpvData): void {
-    if (config.stremio.enabled && config.stremio.resume && !config.syncDryRun) {
+    if (!config.syncDryRun) {
         resumeInProgress(captureStremioPlayback(data));
     }
 }
@@ -109,11 +110,12 @@ function resumeKey(snapshot: StremioPlaybackSnapshot): string {
 }
 
 function isResumeAuthorized(attempt: ResumeAttempt): boolean {
+    const { enabled, resume } = getStremioPlaybackSettings(attempt.snapshot.context);
     return (
         pendingResume === attempt &&
         !attempt.abort.signal.aborted &&
-        config.stremio.enabled &&
-        config.stremio.resume === attempt.mode &&
+        enabled &&
+        resume === attempt.mode &&
         !config.syncDryRun &&
         isStremioResumeCurrent(attempt.snapshot)
     );
@@ -187,8 +189,9 @@ function resumeInProgress(snapshot: StremioPlaybackSnapshot): boolean {
     const { context, data } = snapshot;
     const session = context?.sessionId;
     const revision = data.mpvPlaybackRevision;
-    const mode = config.stremio.resume;
+    const { enabled, resume: mode } = getStremioPlaybackSettings(context);
     if (
+        !enabled ||
         !mode ||
         config.syncDryRun ||
         !session ||
@@ -279,14 +282,19 @@ function drain(): void {
 async function runJobs(signal: AbortSignal): Promise<void> {
     while (!signal.aborted && (flushes.length > 0 || periodic)) {
         const now = Date.now();
-        while (flushes[0] && flushes[0].expiresAt <= now) flushes.shift();
+        while (
+            flushes[0] &&
+            (flushes[0].expiresAt <= now || !getStremioPlaybackSettings(flushes[0].playback.snapshot.context).enabled)
+        ) {
+            flushes.shift();
+        }
         const firstFlush = flushes[0];
         const flushInBackoff = firstFlush?.playback.snapshot.authKey === retryKey && now < retryAt;
         const job = firstFlush && !flushInBackoff ? flushes.shift() : periodic;
         if (!job) return;
         if (job === periodic) periodic = null;
-        if (!config.stremio.enabled) continue;
         const { snapshot, key, preserveHigherProgress, restart } = job.playback;
+        if (!getStremioPlaybackSettings(snapshot.context).enabled) continue;
         if (!job.flush && current?.key !== key) continue;
         if (snapshot.authKey && snapshot.authKey === rejectedKey) continue;
         if (snapshot.authKey && snapshot.authKey === retryKey && Date.now() < retryAt) continue;
@@ -299,7 +307,9 @@ async function runJobs(signal: AbortSignal): Promise<void> {
             preserveHigherProgress,
             restartFrom: restart?.consumed === false ? restart.point : undefined,
             isCurrent: () =>
-                config.stremio.enabled && invalidatedEpoch === epoch && (job.flush || current?.key === key),
+                getStremioPlaybackSettings(snapshot.context).enabled &&
+                invalidatedEpoch === epoch &&
+                (job.flush || current?.key === key),
             checkPlayback: async () => job.flush || !snapshot.data.mpvPid || isMpvPlaybackCurrent(snapshot.data),
             isPlaybackUnchanged: () =>
                 job.flush ||
@@ -356,40 +366,45 @@ function logOnce(key: string, message: string): void {
 }
 
 export function updateStremioPlayback(data: MpvData): void {
-    if (!config.stremio.enabled) {
-        cancelResume();
-        restartIntent = undefined;
-        invalidatedEpoch++;
-        current = null;
-        periodic = null;
-        flushes.length = 0;
-        return;
-    }
     const playback = capturePlayback(data);
     const { snapshot, key } = playback;
     const context = snapshot.context;
+    const { enabled, resume: mode } = getStremioPlaybackSettings(context);
     const previous = current;
     const accountChanged = previous && previous.snapshot.authKey !== snapshot.authKey;
     if (
         !accountChanged &&
         !context &&
         previous?.snapshot.context &&
+        getStremioPlaybackSettings(previous.snapshot.context).enabled &&
         previous.snapshot.data.mpvPid === data.mpvPid &&
         (previous.snapshot.data.path ?? previous.snapshot.data.filename) === (data.path ?? data.filename)
     ) {
         return;
     }
-    if (previous && !accountChanged && previous.key !== key) enqueueFlush(previous);
     if (accountChanged) {
         invalidatedEpoch++;
         flushes.length = 0;
         workerAbort?.abort();
         if (rejectedKey !== snapshot.authKey) rejectedKey = null;
+    } else if (previous && previous.key !== key) {
+        const previousContext = previous.snapshot.context;
+        const previousSettings = getStremioPlaybackSettings(previousContext);
+        const sameOpening =
+            previous.snapshot.data.mpvPid === data.mpvPid && previousContext?.sessionId === context?.sessionId;
+        if (previousSettings.enabled && (sameOpening || previousSettings.flushOnExit)) enqueueFlush(previous);
+    }
+    if (!enabled) {
+        cancelResume();
+        restartIntent = undefined;
+        current = null;
+        periodic = null;
+        if (flushes.length) drain();
+        return;
     }
     const waitingForResume = resumeInProgress(snapshot);
     const openingKey = resumeKey(snapshot);
     if (restartIntent?.key !== openingKey || data.playlistPos !== 0) restartIntent = undefined;
-    const mode = config.stremio.resume;
     if ((mode === "ask" || mode === "always") && context?.selectedForPlayback && data.playlistPos === 0) {
         playback.preserveHigherProgress = true;
         playback.restart = restartIntent;
@@ -414,7 +429,10 @@ export function updateStremioPlayback(data: MpvData): void {
 export function stopStremioPlayback(): void {
     cancelResume();
     restartIntent = undefined;
-    if (current && config.stremio.enabled) enqueueFlush(current);
+    if (current) {
+        const { enabled, flushOnExit } = getStremioPlaybackSettings(current.snapshot.context);
+        if (enabled && flushOnExit) enqueueFlush(current);
+    }
     current = null;
     periodic = null;
     drain();

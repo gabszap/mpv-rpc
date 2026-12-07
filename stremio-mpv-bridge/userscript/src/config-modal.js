@@ -1,5 +1,6 @@
 // Configuration modal UI and saving its values.
 
+import { sanitizeStremioSettings } from "../../shared/stremio-protocol.js";
 import { bridgeState, checkServer, clearLegacyPlaybackContext, postBridgeConfig } from "./bridge-api.js";
 import { showConfirmModal } from "./confirm-modal.js";
 import { CONFIG } from "./constants.js";
@@ -11,7 +12,7 @@ import {
     updateProviderLabels,
     updateSingleProviderLabel,
 } from "./providers.js";
-import { CURRENT_CONFIG_VERSION, DEFAULT_ACTIVE, settings } from "./settings.js";
+import { CURRENT_CONFIG_VERSION, DEFAULT_ACTIVE, readStremioPreferences, settings } from "./settings.js";
 import { showToast } from "./toasts.js";
 
 // ==================== CONFIGURATION UI ====================
@@ -19,6 +20,7 @@ export function createConfigModal() {
     if (document.getElementById("stremio-mpv-modal")) return;
 
     const modal = document.createElement("div");
+    const { stremioSettings: stremio, playlistHistoryMode } = readStremioPreferences();
     modal.id = "stremio-mpv-modal";
     const storedIconMode = GM_getValue("iconMode", "default");
     const selectedIconMode = ["default", "config-only", "compact", "disabled"].includes(storedIconMode)
@@ -162,6 +164,17 @@ export function createConfigModal() {
             }
             .mpv-tab-panel { display: none; width: 100%; animation: tabFade 0.3s cubic-bezier(0.34, 1.56, 0.64, 1) forwards; }
             .mpv-tab-panel.mpv-active { display: block !important; }
+            .mpv-stremio-options { padding: 0; border: 0; min-width: 0; }
+            .mpv-stremio-choice {
+                display: flex;
+                align-items: center;
+                gap: 10px;
+                min-height: 32px;
+                font-size: 14px;
+                cursor: pointer;
+            }
+            .mpv-stremio-choice input { accent-color: #a78bfa; }
+            .mpv-stremio-section { border-top: 1px solid rgba(255, 255, 255, 0.1); padding-top: 16px; }
             @keyframes tabFade {
                 from { opacity: 0; transform: translateY(8px); }
                 to { opacity: 1; transform: translateY(0); }
@@ -334,6 +347,7 @@ export function createConfigModal() {
             <div class="mpv-tab-nav" role="tablist" aria-label="Settings Tabs">
                 <button type="button" class="mpv-tab-btn mpv-active" data-tab="providers" role="tab" aria-selected="true">Providers</button>
                 <button type="button" class="mpv-tab-btn" data-tab="playback" role="tab" aria-selected="false">Playback</button>
+                <button type="button" class="mpv-tab-btn" data-tab="stremio" role="tab" aria-selected="false">Stremio</button>
                 <button type="button" class="mpv-tab-btn" data-tab="advanced" role="tab" aria-selected="false">Advanced</button>
             </div>
 
@@ -408,15 +422,6 @@ export function createConfigModal() {
                     </div>
 
                     <div class="mpv-form-group">
-                        <label for="mpv-playlist-history" class="mpv-label">Episodes to queue</label>
-                        <select id="mpv-playlist-history" class="mpv-input">
-                            <option value="sequential" ${settings.playlistHistoryMode === "sequential" ? "selected" : ""}>Next episodes in order</option>
-                            <option value="unwatched" ${settings.playlistHistoryMode === "unwatched" ? "selected" : ""}>Next unwatched episodes</option>
-                        </select>
-                        <div class="mpv-help" style="margin-top: 6px;">Applies to the playlist and Auto-Fetch the next time you open an episode in MPV.</div>
-                    </div>
-
-                    <div class="mpv-form-group">
                         <label class="mpv-label">Auto-Fetch Episodes</label>
                         <div class="mpv-checkbox-group" style="justify-content: space-between;">
                             <span style="font-size: 13px; color: #ccc;">Automatically request the next episodes near playlist end</span>
@@ -461,6 +466,58 @@ export function createConfigModal() {
                     </div>
 
 
+                </div>
+
+                <div class="mpv-tab-panel" data-tab-panel="stremio" role="tabpanel">
+                    <div class="mpv-form-group">
+                        <label for="mpv-stremio-sync" class="mpv-label">Stremio sync</label>
+                        <select id="mpv-stremio-sync" class="mpv-input">
+                            <option value="inherit" ${stremio.sync === undefined ? "selected" : ""}>Use RPC setting</option>
+                            <option value="on" ${stremio.sync === true ? "selected" : ""}>Sync to the active profile</option>
+                            <option value="off" ${stremio.sync === false ? "selected" : ""}>Disable Stremio sync</option>
+                        </select>
+                        <label class="mpv-stremio-choice">
+                            <input type="checkbox" id="mpv-stremio-flush" ${stremio.flushOnExit !== false ? "checked" : ""}>
+                            Sync progress on exit
+                        </label>
+                    </div>
+
+                    <fieldset class="mpv-form-group mpv-stremio-options">
+                        <legend class="mpv-label">Resume playback</legend>
+                        ${[
+                            ["inherit", "Use RPC setting"],
+                            ["always", "Always resume from Stremio"],
+                            ["ask", "Ask in the RPC console"],
+                            ["never", "Never resume remotely"],
+                        ]
+                            .map(
+                                ([value, label]) => `<label class="mpv-stremio-choice">
+                                    <input type="radio" name="mpv-stremio-resume" value="${value}" ${(stremio.resume ?? "inherit") === value ? "checked" : ""}>
+                                    ${label}
+                                </label>`,
+                            )
+                            .join("")}
+                    </fieldset>
+
+                    <div class="mpv-form-group mpv-stremio-section">
+                        <label for="mpv-stremio-library" class="mpv-label">When a title is missing from your library</label>
+                        <select id="mpv-stremio-library" class="mpv-input">
+                            <option value="inherit" ${!stremio.libraryCreation ? "selected" : ""}>Use RPC setting</option>
+                            <option value="off" ${stremio.libraryCreation === "off" ? "selected" : ""}>Do not create</option>
+                            <option value="continue-watching" ${stremio.libraryCreation === "continue-watching" ? "selected" : ""}>Create in Continue Watching</option>
+                            <option value="add-to-library" ${stremio.libraryCreation === "add-to-library" ? "selected" : ""}>Add to library</option>
+                        </select>
+                        <div class="mpv-help" style="margin-top: 6px;">Creation applies to verified IMDb items.</div>
+                    </div>
+
+                    <div class="mpv-form-group mpv-stremio-section">
+                        <label for="mpv-playlist-history" class="mpv-label">Episodes to queue</label>
+                        <select id="mpv-playlist-history" class="mpv-input">
+                            <option value="sequential" ${playlistHistoryMode === "sequential" ? "selected" : ""}>Next episodes in order</option>
+                            <option value="unwatched" ${playlistHistoryMode === "unwatched" ? "selected" : ""}>Next unwatched episodes</option>
+                        </select>
+                    </div>
+                    <p class="mpv-help">Playback choices apply the next time you open an episode in MPV.</p>
                 </div>
 
                 <div class="mpv-tab-panel" data-tab-panel="advanced" role="tabpanel">
@@ -840,6 +897,7 @@ export function createConfigModal() {
                 GM_setValue("providers", DEFAULT_ACTIVE);
                 GM_setValue("playlistMode", "batch");
                 GM_setValue("playlistHistoryMode", "sequential");
+                GM_setValue("stremioSettings", {});
                 GM_setValue("extraEpisodes", 2);
                 GM_setValue("mpvShortcut", "v");
                 GM_setValue("preferredGroup", "");
@@ -855,7 +913,6 @@ export function createConfigModal() {
                 settings.providers = [...DEFAULT_ACTIVE];
                 settings.autoFetch = true;
                 settings.playlistMode = "batch";
-                settings.playlistHistoryMode = "sequential";
                 settings.extraEpisodes = 2;
                 settings.mpvShortcut = "v";
                 settings.preferredGroup = "";
@@ -1364,9 +1421,20 @@ function saveConfig() {
 
     settings.playlistMode = selectedMode ? selectedMode.value : "batch";
     GM_setValue("playlistMode", settings.playlistMode);
-    settings.playlistHistoryMode =
-        modal.querySelector("#mpv-playlist-history")?.value === "unwatched" ? "unwatched" : "sequential";
-    GM_setValue("playlistHistoryMode", settings.playlistHistoryMode);
+    GM_setValue(
+        "playlistHistoryMode",
+        modal.querySelector("#mpv-playlist-history")?.value === "unwatched" ? "unwatched" : "sequential",
+    );
+    const stremioSync = modal.querySelector("#mpv-stremio-sync")?.value;
+    GM_setValue(
+        "stremioSettings",
+        sanitizeStremioSettings({
+            sync: stremioSync === "on" ? true : stremioSync === "off" ? false : undefined,
+            resume: modal.querySelector('input[name="mpv-stremio-resume"]:checked')?.value,
+            libraryCreation: modal.querySelector("#mpv-stremio-library")?.value,
+            flushOnExit: modal.querySelector("#mpv-stremio-flush")?.checked,
+        }),
+    );
 
     settings.mpvShortcut = (shortcutInput.value || "v").toLowerCase();
     GM_setValue("mpvShortcut", settings.mpvShortcut);

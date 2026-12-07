@@ -26,6 +26,7 @@ import {
 } from "./identity";
 import { createInitialLibraryItem, isLibraryCreationTarget } from "./library-creation";
 import { fetchCinemetaLibraryPreview, fetchVideoIds } from "./meta";
+import { getStremioPlaybackSettings } from "./settings";
 
 const SYNC_LOG_PATH = path.join(process.cwd(), ".anime_cache", "stremio_sync_log.txt");
 
@@ -427,7 +428,7 @@ async function tryMarkWatchedWithoutProgressWrite(
     if (!libraryItem || libraryItem._id !== authoritativeContext.libraryItemId) {
         return null;
     }
-    const policy = config.stremio.libraryCreation;
+    const { libraryCreation: policy } = getStremioPlaybackSettings(authoritativeContext);
     if ((history || (policy && policy !== "off")) && isManuallyRemoved(libraryItem)) return null;
     if (history) {
         if (!isHistoryReadCurrent(options, authKey, authoritativeContext)) return null;
@@ -565,7 +566,7 @@ function isLibraryCreationCurrent(
 ): boolean {
     return (
         !config.syncDryRun &&
-        config.stremio.libraryCreation === policy &&
+        getStremioPlaybackSettings(context).libraryCreation === policy &&
         options.isPlaybackUnchanged?.() !== false &&
         getStremioAuth()?.sessionId === context.sessionId &&
         isWriteCurrent(options, authKey, context)
@@ -755,7 +756,7 @@ function isManuallyRemoved(item: LibraryItem): boolean {
 }
 
 function logDryRunLibraryCreation(data: MpvData, identity: CanonicalStremioIdentity | null): void {
-    const mode = config.stremio.libraryCreation;
+    const { libraryCreation: mode } = getStremioPlaybackSettings(identity?.context);
     if (
         !mode ||
         mode === "off" ||
@@ -994,7 +995,7 @@ export async function trySyncStremio(data: MpvData, options: SyncOptions = {}): 
             found: libraryItem !== null,
             libraryItemId: authoritativeContext.libraryItemId,
         });
-        const policy = config.stremio.libraryCreation;
+        const { libraryCreation: policy } = getStremioPlaybackSettings(authoritativeContext);
         let createdWith: Exclude<StremioLibraryCreation, "off"> | undefined;
         if (history) {
             if (!isHistoryReadCurrent(options, authKey, authoritativeContext)) {

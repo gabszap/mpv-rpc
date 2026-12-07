@@ -274,6 +274,7 @@ async function sendToMPVInner(playlist, title, isCurrent) {
                 stremioProfileMonitor: monitorId,
                 stremioContext: buildBridgeStremioMeta(title),
                 playlistHistoryMode: title.playlistHistoryMode,
+                stremioSettings: title.stremioSettings,
                 playbackProtocol: STREMIO_PLAYBACK_PROTOCOL,
                 userscriptVersion: getUserscriptVersion(),
             }),

@@ -16,11 +16,11 @@ vi.mock("../stremio-mpv-bridge/userscript/src/toasts.js", () => ({
 }));
 vi.mock("../stremio-mpv-bridge/userscript/src/logging.js", () => ({ log: vi.fn() }));
 vi.mock("../stremio-mpv-bridge/userscript/src/settings.js", () => ({
+    readStremioPreferences: () => ({ playlistHistoryMode: "unwatched", stremioSettings: {} }),
     settings: {
         providers: [{ enabled: true, url: "https://addon.test" }],
         extraEpisodes: 2,
         playlistMode: "batch",
-        playlistHistoryMode: "unwatched",
         preferredGroup: "",
         preferredQuality: "",
     },

@@ -10,7 +10,7 @@ import { checkServer, readPlaylistHistory, sendToMPV } from "./bridge-api.js";
 import { createConfigModal } from "./config-modal.js";
 import { log } from "./logging.js";
 import { readActiveStremioProfile, sameStremioProfile } from "./profile-auth.js";
-import { settings } from "./settings.js";
+import { readStremioPreferences, settings } from "./settings.js";
 import { buildStreamUrl, fetchStreamList, mapWithConcurrency, STREAM_FETCH_CONCURRENCY } from "./stream-fetch.js";
 import { extractReleaseGroup, findBestStream } from "./stream-selection.js";
 import { notify, showNowPlayingWidget, showToast } from "./toasts.js";
@@ -42,6 +42,7 @@ export async function handleMPVClick(e) {
     btn.classList.add("loading");
 
     const content = parseCurrentURL();
+    if (content) Object.assign(content, readStremioPreferences());
     const profile = readActiveStremioProfile();
     const navigation = new AbortController();
     playbackRequest = { route, navigation };
@@ -66,7 +67,6 @@ export async function handleMPVClick(e) {
 
         const limit =
             settings.playlistMode === "all" ? 50 : settings.playlistMode === "single" ? 0 : settings.extraEpisodes;
-        content.playlistHistoryMode = settings.playlistHistoryMode;
         const modeText =
             settings.playlistMode === "all"
                 ? "Load All"

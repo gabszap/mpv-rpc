@@ -167,6 +167,15 @@
   var require_stremio_protocol = __commonJS({
     "stremio-mpv-bridge/shared/stremio-protocol.js"(exports, module) {
       var STREMIO_PLAYBACK_PROTOCOL2 = 1;
+      function sanitizeStremioSettings3(value) {
+        const { sync, resume, libraryCreation, flushOnExit } = value ?? {};
+        return {
+          ...typeof sync === "boolean" ? { sync } : {},
+          ...resume === "never" || resume === "ask" || resume === "always" ? { resume } : {},
+          ...libraryCreation === "off" || libraryCreation === "continue-watching" || libraryCreation === "add-to-library" ? { libraryCreation } : {},
+          ...typeof flushOnExit === "boolean" ? { flushOnExit } : {}
+        };
+      }
       function diagnosticVersion2(value) {
         return typeof value === "string" && value.length <= 40 && /^\d+\.\d+\.\d+(?:[-+][a-z0-9.-]+)?$/i.test(value) ? value : void 0;
       }
@@ -191,7 +200,8 @@
         diagnosticMediaId,
         diagnosticMetadata,
         diagnosticSessionId: diagnosticSessionId2,
-        diagnosticVersion: diagnosticVersion2
+        diagnosticVersion: diagnosticVersion2,
+        sanitizeStremioSettings: sanitizeStremioSettings3
       };
     }
   });
@@ -559,7 +569,7 @@
 
   // stremio-mpv-bridge/userscript/src/bridge-api.js
   var import_stremio_metadata = __toESM(require_stremio_metadata());
-  var import_stremio_protocol = __toESM(require_stremio_protocol());
+  var import_stremio_protocol2 = __toESM(require_stremio_protocol());
 
   // stremio-mpv-bridge/userscript/src/constants.js
   var CONFIG = {
@@ -599,6 +609,9 @@
     const digest = await crypto.subtle.digest("SHA-256", bytes);
     return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
   }
+
+  // stremio-mpv-bridge/userscript/src/settings.js
+  var import_stremio_protocol = __toESM(require_stremio_protocol());
 
   // stremio-mpv-bridge/userscript/src/icon-mode.js
   function inferIconMode(legacy) {
@@ -710,13 +723,18 @@
     autoFetch: GM_getValue("autofetch", GM_getValue("autoFetchEnabled", true)),
     extraEpisodes: GM_getValue("extraEpisodes", 2),
     playlistMode: GM_getValue("playlistMode", "batch"),
-    playlistHistoryMode: GM_getValue("playlistHistoryMode", "sequential") === "unwatched" ? "unwatched" : "sequential",
     mpvShortcut: GM_getValue("mpvShortcut", "v"),
     preferredGroup: GM_getValue("preferredGroup", ""),
     preferredQuality: GM_getValue("preferredQuality", ""),
     mpvArgsStr: GM_getValue("mpvArgsStr", ""),
     providers: loadProviders()
   };
+  function readStremioPreferences() {
+    return {
+      stremioSettings: (0, import_stremio_protocol.sanitizeStremioSettings)(GM_getValue("stremioSettings", {})),
+      playlistHistoryMode: GM_getValue("playlistHistoryMode", "sequential") === "unwatched" ? "unwatched" : "sequential"
+    };
+  }
 
   // stremio-mpv-bridge/userscript/src/url-parser.js
   var SERIES_ID = /^(?:tt\d+|[a-z][\w-]*:\d+)$/i;
@@ -776,7 +794,7 @@
   var checkProfileAgain = false;
   var lastHealthDiagnostic = "";
   function getUserscriptVersion() {
-    return (0, import_stremio_protocol.diagnosticVersion)(typeof GM_info === "undefined" ? void 0 : GM_info.script?.version);
+    return (0, import_stremio_protocol2.diagnosticVersion)(typeof GM_info === "undefined" ? void 0 : GM_info.script?.version);
   }
   function postBridgeJson(route, data, timeout = 3e3) {
     return new Promise((resolve, reject) => {
@@ -951,7 +969,7 @@
             const health = JSON.parse(res.responseText);
             const diagnostic = JSON.stringify({
               userscriptVersion: getUserscriptVersion(),
-              bridgeVersion: (0, import_stremio_protocol.diagnosticVersion)(health?.bridgeVersion),
+              bridgeVersion: (0, import_stremio_protocol2.diagnosticVersion)(health?.bridgeVersion),
               playbackProtocol: Number.isSafeInteger(health?.playbackProtocol) ? health.playbackProtocol : void 0
             });
             if (lastHealthDiagnostic !== diagnostic) {
@@ -1003,7 +1021,8 @@
           stremioProfileMonitor: monitorId,
           stremioContext: buildBridgeStremioMeta(title),
           playlistHistoryMode: title.playlistHistoryMode,
-          playbackProtocol: import_stremio_protocol.STREMIO_PLAYBACK_PROTOCOL,
+          stremioSettings: title.stremioSettings,
+          playbackProtocol: import_stremio_protocol2.STREMIO_PLAYBACK_PROTOCOL,
           userscriptVersion: getUserscriptVersion()
         }),
         onload: (r) => {
@@ -1016,7 +1035,7 @@
             return;
           }
           try {
-            const diagnosticId = (0, import_stremio_protocol.diagnosticSessionId)(JSON.parse(r.responseText)?.diagnosticId);
+            const diagnosticId = (0, import_stremio_protocol2.diagnosticSessionId)(JSON.parse(r.responseText)?.diagnosticId);
             if (diagnosticId) log("[Bridge] Playback diagnostic ID", diagnosticId);
           } catch {
           }
@@ -1233,6 +1252,9 @@
     wasBridgeOnline = false;
   }
 
+  // stremio-mpv-bridge/userscript/src/config-modal.js
+  var import_stremio_protocol3 = __toESM(require_stremio_protocol());
+
   // stremio-mpv-bridge/userscript/src/confirm-modal.js
   function showConfirmModal(title, message, onConfirm, confirmText = "Yes", cancelText = "Cancel") {
     if (document.getElementById("stremio-mpv-confirm")) return;
@@ -1431,6 +1453,7 @@
     const btn = document.getElementById("stremio-mpv-btn");
     btn.classList.add("loading");
     const content = parseCurrentURL();
+    if (content) Object.assign(content, readStremioPreferences());
     const profile = readActiveStremioProfile();
     const navigation = new AbortController();
     playbackRequest = { route, navigation };
@@ -1448,7 +1471,6 @@
       }
       if (!isCurrent()) return;
       const limit = settings.playlistMode === "all" ? 50 : settings.playlistMode === "single" ? 0 : settings.extraEpisodes;
-      content.playlistHistoryMode = settings.playlistHistoryMode;
       const modeText = settings.playlistMode === "all" ? "Load All" : settings.playlistMode === "single" ? "Single" : `Batch | Extra: ${settings.extraEpisodes}`;
       notify(`Mode: ${modeText}`, "info");
       let meta = await resolveRouteMetadata(content, activeProviders, limit, isCurrent, navigation.signal);
@@ -2089,6 +2111,7 @@
   function createConfigModal() {
     if (document.getElementById("stremio-mpv-modal")) return;
     const modal = document.createElement("div");
+    const { stremioSettings: stremio, playlistHistoryMode } = readStremioPreferences();
     modal.id = "stremio-mpv-modal";
     const storedIconMode = GM_getValue("iconMode", "default");
     const selectedIconMode = ["default", "config-only", "compact", "disabled"].includes(storedIconMode) ? storedIconMode : "default";
@@ -2222,6 +2245,17 @@
             }
             .mpv-tab-panel { display: none; width: 100%; animation: tabFade 0.3s cubic-bezier(0.34, 1.56, 0.64, 1) forwards; }
             .mpv-tab-panel.mpv-active { display: block !important; }
+            .mpv-stremio-options { padding: 0; border: 0; min-width: 0; }
+            .mpv-stremio-choice {
+                display: flex;
+                align-items: center;
+                gap: 10px;
+                min-height: 32px;
+                font-size: 14px;
+                cursor: pointer;
+            }
+            .mpv-stremio-choice input { accent-color: #a78bfa; }
+            .mpv-stremio-section { border-top: 1px solid rgba(255, 255, 255, 0.1); padding-top: 16px; }
             @keyframes tabFade {
                 from { opacity: 0; transform: translateY(8px); }
                 to { opacity: 1; transform: translateY(0); }
@@ -2394,6 +2428,7 @@
             <div class="mpv-tab-nav" role="tablist" aria-label="Settings Tabs">
                 <button type="button" class="mpv-tab-btn mpv-active" data-tab="providers" role="tab" aria-selected="true">Providers</button>
                 <button type="button" class="mpv-tab-btn" data-tab="playback" role="tab" aria-selected="false">Playback</button>
+                <button type="button" class="mpv-tab-btn" data-tab="stremio" role="tab" aria-selected="false">Stremio</button>
                 <button type="button" class="mpv-tab-btn" data-tab="advanced" role="tab" aria-selected="false">Advanced</button>
             </div>
 
@@ -2466,15 +2501,6 @@
                     </div>
 
                     <div class="mpv-form-group">
-                        <label for="mpv-playlist-history" class="mpv-label">Episodes to queue</label>
-                        <select id="mpv-playlist-history" class="mpv-input">
-                            <option value="sequential" ${settings.playlistHistoryMode === "sequential" ? "selected" : ""}>Next episodes in order</option>
-                            <option value="unwatched" ${settings.playlistHistoryMode === "unwatched" ? "selected" : ""}>Next unwatched episodes</option>
-                        </select>
-                        <div class="mpv-help" style="margin-top: 6px;">Applies to the playlist and Auto-Fetch the next time you open an episode in MPV.</div>
-                    </div>
-
-                    <div class="mpv-form-group">
                         <label class="mpv-label">Auto-Fetch Episodes</label>
                         <div class="mpv-checkbox-group" style="justify-content: space-between;">
                             <span style="font-size: 13px; color: #ccc;">Automatically request the next episodes near playlist end</span>
@@ -2514,6 +2540,56 @@
                     </div>
 
 
+                </div>
+
+                <div class="mpv-tab-panel" data-tab-panel="stremio" role="tabpanel">
+                    <div class="mpv-form-group">
+                        <label for="mpv-stremio-sync" class="mpv-label">Stremio sync</label>
+                        <select id="mpv-stremio-sync" class="mpv-input">
+                            <option value="inherit" ${stremio.sync === void 0 ? "selected" : ""}>Use RPC setting</option>
+                            <option value="on" ${stremio.sync === true ? "selected" : ""}>Sync to the active profile</option>
+                            <option value="off" ${stremio.sync === false ? "selected" : ""}>Disable Stremio sync</option>
+                        </select>
+                        <label class="mpv-stremio-choice">
+                            <input type="checkbox" id="mpv-stremio-flush" ${stremio.flushOnExit !== false ? "checked" : ""}>
+                            Sync progress on exit
+                        </label>
+                    </div>
+
+                    <fieldset class="mpv-form-group mpv-stremio-options">
+                        <legend class="mpv-label">Resume playback</legend>
+                        ${[
+      ["inherit", "Use RPC setting"],
+      ["always", "Always resume from Stremio"],
+      ["ask", "Ask in the RPC console"],
+      ["never", "Never resume remotely"]
+    ].map(
+      ([value, label]) => `<label class="mpv-stremio-choice">
+                                    <input type="radio" name="mpv-stremio-resume" value="${value}" ${(stremio.resume ?? "inherit") === value ? "checked" : ""}>
+                                    ${label}
+                                </label>`
+    ).join("")}
+                    </fieldset>
+
+                    <div class="mpv-form-group mpv-stremio-section">
+                        <label for="mpv-stremio-library" class="mpv-label">When a title is missing from your library</label>
+                        <select id="mpv-stremio-library" class="mpv-input">
+                            <option value="inherit" ${!stremio.libraryCreation ? "selected" : ""}>Use RPC setting</option>
+                            <option value="off" ${stremio.libraryCreation === "off" ? "selected" : ""}>Do not create</option>
+                            <option value="continue-watching" ${stremio.libraryCreation === "continue-watching" ? "selected" : ""}>Create in Continue Watching</option>
+                            <option value="add-to-library" ${stremio.libraryCreation === "add-to-library" ? "selected" : ""}>Add to library</option>
+                        </select>
+                        <div class="mpv-help" style="margin-top: 6px;">Creation applies to verified IMDb items.</div>
+                    </div>
+
+                    <div class="mpv-form-group mpv-stremio-section">
+                        <label for="mpv-playlist-history" class="mpv-label">Episodes to queue</label>
+                        <select id="mpv-playlist-history" class="mpv-input">
+                            <option value="sequential" ${playlistHistoryMode === "sequential" ? "selected" : ""}>Next episodes in order</option>
+                            <option value="unwatched" ${playlistHistoryMode === "unwatched" ? "selected" : ""}>Next unwatched episodes</option>
+                        </select>
+                    </div>
+                    <p class="mpv-help">Playback choices apply the next time you open an episode in MPV.</p>
                 </div>
 
                 <div class="mpv-tab-panel" data-tab-panel="advanced" role="tabpanel">
@@ -2842,6 +2918,7 @@
           GM_setValue("providers", DEFAULT_ACTIVE);
           GM_setValue("playlistMode", "batch");
           GM_setValue("playlistHistoryMode", "sequential");
+          GM_setValue("stremioSettings", {});
           GM_setValue("extraEpisodes", 2);
           GM_setValue("mpvShortcut", "v");
           GM_setValue("preferredGroup", "");
@@ -2855,7 +2932,6 @@
           settings.providers = [...DEFAULT_ACTIVE];
           settings.autoFetch = true;
           settings.playlistMode = "batch";
-          settings.playlistHistoryMode = "sequential";
           settings.extraEpisodes = 2;
           settings.mpvShortcut = "v";
           settings.preferredGroup = "";
@@ -3282,8 +3358,20 @@
     GM_setValue("extraEpisodes", settings.extraEpisodes);
     settings.playlistMode = selectedMode ? selectedMode.value : "batch";
     GM_setValue("playlistMode", settings.playlistMode);
-    settings.playlistHistoryMode = modal.querySelector("#mpv-playlist-history")?.value === "unwatched" ? "unwatched" : "sequential";
-    GM_setValue("playlistHistoryMode", settings.playlistHistoryMode);
+    GM_setValue(
+      "playlistHistoryMode",
+      modal.querySelector("#mpv-playlist-history")?.value === "unwatched" ? "unwatched" : "sequential"
+    );
+    const stremioSync = modal.querySelector("#mpv-stremio-sync")?.value;
+    GM_setValue(
+      "stremioSettings",
+      (0, import_stremio_protocol3.sanitizeStremioSettings)({
+        sync: stremioSync === "on" ? true : stremioSync === "off" ? false : void 0,
+        resume: modal.querySelector('input[name="mpv-stremio-resume"]:checked')?.value,
+        libraryCreation: modal.querySelector("#mpv-stremio-library")?.value,
+        flushOnExit: modal.querySelector("#mpv-stremio-flush")?.checked
+      })
+    );
     settings.mpvShortcut = (shortcutInput.value || "v").toLowerCase();
     GM_setValue("mpvShortcut", settings.mpvShortcut);
     settings.preferredGroup = preferredGroupInput ? preferredGroupInput.value.trim() : "";

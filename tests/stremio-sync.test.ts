@@ -123,7 +123,7 @@ describe("Stremio sync MVP", () => {
         vi.mocked(api.putLibraryItem).mockResolvedValue();
     });
 
-    function resumeSnapshot() {
+    function resumeSnapshot(stremioSettings?: context.StremioPlaybackContext["stremioSettings"]) {
         mockPlaybackContext({
             libraryItemId: "tt1234567",
             imdbId: "tt1234567",
@@ -136,6 +136,7 @@ describe("Stremio sync MVP", () => {
             sessionId: "session-a",
             accountId: createHash("sha256").update(TEST_AUTH.authKey).digest("hex"),
             catalogVideoIds: ["tt1234567:1:1", "tt1234567:1:2"],
+            ...(stremioSettings ? { stremioSettings } : {}),
         });
         return captureStremioPlayback(createMpvData({ time_pos: 0, percent_pos: 0 }));
     }
@@ -344,17 +345,18 @@ describe("Stremio sync MVP", () => {
     };
 
     it.each([
-        ["continue-watching", true],
-        ["add-to-library", false],
-    ] as const)("creates an absent scoped item with the %s policy", async (policy, temporary) => {
-        config.stremio.libraryCreation = policy;
+        ["continue-watching", true, "RPC"],
+        ["add-to-library", false, "RPC"],
+        ["continue-watching", true, "opening"],
+    ] as const)("creates an absent scoped item with the %s policy from the %s settings", async (policy, temporary, source) => {
+        config.stremio.libraryCreation = source === "opening" ? "off" : policy;
         vi.mocked(api.getLibraryItem).mockResolvedValue(null);
         vi.mocked(meta.fetchCinemetaLibraryPreview).mockResolvedValue(preview);
         vi.mocked(api.putLibraryItem).mockImplementationOnce(async (item) => {
             vi.mocked(api.getLibraryItemForCreation).mockResolvedValue(item);
         });
         const data = createMpvData();
-        const snapshot = { ...resumeSnapshot(), data };
+        const snapshot = { ...resumeSnapshot(source === "opening" ? { libraryCreation: policy } : undefined), data };
         await expect(trySyncStremio(data, { snapshot })).resolves.toEqual({
             status: "synced",
             libraryItemId: "tt1234567",

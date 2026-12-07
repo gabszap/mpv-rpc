@@ -26,6 +26,7 @@ const {
     diagnosticMetadata,
     diagnosticSessionId,
     diagnosticVersion,
+    sanitizeStremioSettings,
 } = require("./shared/stremio-protocol");
 const bridgeVersion = require("./package.json").version;
 
@@ -1327,6 +1328,7 @@ app.post("/play", (req, res) => {
         const existing = readConfig();
         removeLegacyPlaybackFields(existing);
         const entries = getSessionContexts(stremioContext, items);
+        const stremioSettings = sanitizeStremioSettings(req.body.stremioSettings);
         existing.stremioPlayback = {
             version: STREMIO_PLAYBACK_PROTOCOL,
             sessionId,
@@ -1337,6 +1339,7 @@ app.post("/play", (req, res) => {
             catalogVideoIds: getCatalogVideoIds(stremioContext, entries),
             playlistHistoryMode: req.body.playlistHistoryMode === "unwatched" ? "unwatched" : "sequential",
             userscriptVersion: diagnosticVersion(userscriptVersion),
+            ...(Object.keys(stremioSettings).length ? { stremioSettings } : {}),
         };
         try {
             writeConfig(existing);

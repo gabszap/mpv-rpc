@@ -356,8 +356,8 @@ async function start(): Promise<void> {
 
     console.log(
         config.stremio.enabled
-            ? `[Main] Stremio sync: enabled (writes every ${config.stremio.progressIntervalMs}ms)`
-            : "[Main] Stremio sync: disabled",
+            ? `[Main] Stremio sync default: enabled (writes every ${config.stremio.progressIntervalMs}ms)`
+            : "[Main] Stremio sync default: disabled",
     );
 
     // Try to connect to MPV

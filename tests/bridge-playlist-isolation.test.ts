@@ -85,6 +85,13 @@ it("keeps each initial episode bound to the MPV process when settings are saved"
             type: "series",
             catalogVideoIds: ["tt9999:6:11"],
         },
+        stremioSettings: {
+            sync: true,
+            resume: "ask",
+            libraryCreation: "continue-watching",
+            flushOnExit: false,
+            history: "ignored",
+        },
     });
     expect(response.status).toBe(200);
     expect((await post("/config", { iconMode: "compact", stremioMeta: null })).status).toBe(200);
@@ -93,6 +100,12 @@ it("keeps each initial episode bound to the MPV process when settings are saved"
     expect(raw).not.toContain("signature=private");
     const { stremioPlayback } = JSON.parse(raw);
     expect(stremioPlayback).toMatchObject({ version: 1, status: "active", pid: 123, catalogVideoIds: null });
+    expect(stremioPlayback.stremioSettings).toEqual({
+        sync: true,
+        resume: "ask",
+        libraryCreation: "continue-watching",
+        flushOnExit: false,
+    });
     expect(stremioPlayback.entries[stremioPlayback.selectedPathHash]).toMatchObject({ videoId: "tt2359704:6:11" });
     expect(Object.values(stremioPlayback.entries)).toMatchObject([
         { videoId: "tt2359704:6:11", libraryItemId: "mal:61469" },
