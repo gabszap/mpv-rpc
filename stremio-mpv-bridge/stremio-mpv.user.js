@@ -719,7 +719,6 @@
   }
   var settings = {
     // Default to 2 episodes (unified with bridge + RPC); user can override 1..25
-    autoFetch: GM_getValue("autofetch", GM_getValue("autoFetchEnabled", true)),
     extraEpisodes: GM_getValue("extraEpisodes", 2),
     playlistMode: GM_getValue("playlistMode", "batch"),
     mpvShortcut: GM_getValue("mpvShortcut", "v"),
@@ -728,10 +727,18 @@
     mpvArgsStr: GM_getValue("mpvArgsStr", ""),
     providers: loadProviders()
   };
+  function readAutoFetchMode() {
+    if (GM_getValue("autofetch", GM_getValue("autoFetchEnabled", true)) === false) return "off";
+    return GM_getValue("playlistHistoryMode", "sequential") === "unwatched" ? "unwatched" : "sequential";
+  }
   function readStremioPreferences() {
     return {
-      stremioSettings: (0, import_stremio_protocol.sanitizeStremioSettings)(GM_getValue("stremioSettings", {})),
-      playlistHistoryMode: GM_getValue("playlistHistoryMode", "sequential") === "unwatched" ? "unwatched" : "sequential"
+      stremioSettings: {
+        resume: "never",
+        libraryCreation: "off",
+        ...(0, import_stremio_protocol.sanitizeStremioSettings)(GM_getValue("stremioSettings", {}))
+      },
+      playlistHistoryMode: readAutoFetchMode() === "unwatched" ? "unwatched" : "sequential"
     };
   }
 
@@ -2117,19 +2124,10 @@
     ).join("")}
     </div>`;
   }
-  function toggleRow(id, label, checked) {
-    return `<label class="mpv-checkbox-group mpv-toggle-row">
-        <span>${label}</span>
-        <span class="mpv-toggle-track">
-            <input type="checkbox" role="switch" id="${id}" ${checked ? "checked" : ""}>
-            <span class="mpv-toggle-thumb" aria-hidden="true"></span>
-        </span>
-    </label>`;
-  }
   function createConfigModal() {
     if (document.getElementById("stremio-mpv-modal")) return;
     const modal = document.createElement("div");
-    const { stremioSettings: stremio, playlistHistoryMode } = readStremioPreferences();
+    const { stremioSettings: stremio } = readStremioPreferences();
     modal.id = "stremio-mpv-modal";
     const storedIconMode = GM_getValue("iconMode", "default");
     const selectedIconMode = ["default", "config-only", "compact", "disabled"].includes(storedIconMode) ? storedIconMode : "default";
@@ -2266,7 +2264,6 @@
             .mpv-option-group { margin-inline: 0; padding: 0; border: 0; min-width: 0; }
             .mpv-option-group legend { padding: 0; }
             .mpv-option-pills { display: flex; flex-wrap: wrap; gap: 8px; }
-            .mpv-option-group.mpv-episode-order { margin: 12px 0 0; }
             @keyframes tabFade {
                 from { opacity: 0; transform: translateY(8px); }
                 to { opacity: 1; transform: translateY(0); }
@@ -2279,6 +2276,12 @@
                 color: white; font-size: 14px; transition: all 0.2s ease;
             }
             .mpv-input:focus { outline: none; border-color: #8b5cf6; background: rgba(255, 255, 255, 0.08); box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.2); }
+            #stremio-mpv-modal select.mpv-input {
+                appearance: auto; color-scheme: dark; cursor: pointer;
+            }
+            #stremio-mpv-modal select.mpv-input option {
+                background-color: #232126; color: #eee;
+            }
             .mpv-help { font-size: 12px; opacity: 0.5; margin-top: 6px; line-height: 1.4; }
             .mpv-actions {
                 display: flex; justify-content: flex-end; gap: 12px; margin-top: 18px;
@@ -2523,29 +2526,24 @@
                         </div>
                     </div>
 
-                    <div class="mpv-form-group">
-                        <div class="mpv-label">Auto-Fetch Episodes</div>
-                        ${toggleRow("mpv-auto-fetch", "Automatically request the next episodes near playlist end", settings.autoFetch)}
-                        <div class="mpv-help">Auto-Fetch requires AUTO_FETCH enabled in the RPC .env file.</div>
-                        <fieldset class="mpv-option-group mpv-episode-order" aria-describedby="mpv-episode-order-help">
-                            <legend class="mpv-label">Episode order</legend>
-                            ${optionPills("mpv-playlist-history", playlistHistoryMode, [
+                    <fieldset class="mpv-form-group mpv-option-group" aria-describedby="mpv-auto-fetch-help">
+                        <legend class="mpv-label">Auto-Fetch Episodes</legend>
+                        ${optionPills("mpv-auto-fetch-mode", readAutoFetchMode(), [
+      ["off", "Off"],
       ["sequential", "Next in order"],
       ["unwatched", "Next unwatched"]
     ])}
-                            <div class="mpv-help" id="mpv-episode-order-help">Applies to the initial playlist and Auto-Fetch. Uses episode order when watched history is unavailable.</div>
-                        </fieldset>
-                    </div>
+                        <div class="mpv-help" id="mpv-auto-fetch-help">Fetch more episodes near the end of the queue. Next unwatched also uses the active profile’s history for the initial playlist. Requires <code>AUTO_FETCH</code> in the RPC <code>.env</code>.</div>
+                    </fieldset>
 
                     <fieldset class="mpv-form-group mpv-option-group" aria-describedby="mpv-resume-help">
                         <legend class="mpv-label">Resume from Stremio</legend>
-                        ${optionPills("mpv-stremio-resume", stremio.resume ?? "inherit", [
-      ["inherit", "Use RPC setting"],
+                        ${optionPills("mpv-stremio-resume", stremio.resume, [
       ["always", "Always"],
       ["ask", "Ask in RPC console"],
       ["never", "Never"]
     ])}
-                        <div class="mpv-help" id="mpv-resume-help">Applies the next time you open an episode. Requires STREMIO_SYNC=true in the RPC .env file.</div>
+                        <div class="mpv-help" id="mpv-resume-help">Ask gives you 30 seconds to choose in the terminal running MPV-RPC. Resume requires <code>STREMIO_SYNC=true</code> in the RPC <code>.env</code>.</div>
                     </fieldset>
 
                     <div class="mpv-form-group">
@@ -2580,18 +2578,23 @@
                 </div>
 
                 <div class="mpv-tab-panel" data-tab-panel="advanced" role="tabpanel">
-                    <fieldset class="mpv-form-group mpv-option-group" aria-describedby="mpv-library-help">
-                        <legend class="mpv-label">When a title is missing from your library</legend>
-                        ${optionPills("mpv-stremio-library", stremio.libraryCreation ?? "inherit", [
-      ["inherit", "Use RPC setting"],
-      ["off", "Do not create"],
-      ["continue-watching", "Create in Continue Watching"],
-      ["add-to-library", "Add to library"]
-    ])}
-                        <div class="mpv-help" id="mpv-library-help">Applies to verified IMDb titles when STREMIO_SYNC=true in the RPC .env file.</div>
-                    </fieldset>
                     <div class="mpv-form-group">
-                        ${toggleRow("mpv-stremio-flush", "Sync progress on exit", stremio.flushOnExit !== false)}
+                        <label class="mpv-label" for="mpv-stremio-library">Library Management</label>
+                        <select id="mpv-stremio-library" class="mpv-input" aria-describedby="mpv-library-help">
+                            <option value="off" ${stremio.libraryCreation === "off" ? "selected" : ""}>Do not create</option>
+                            <option value="continue-watching" ${stremio.libraryCreation === "continue-watching" ? "selected" : ""}>Create in Continue Watching</option>
+                            <option value="add-to-library" ${stremio.libraryCreation === "add-to-library" ? "selected" : ""}>Add to library</option>
+                        </select>
+                        <div class="mpv-help" id="mpv-library-help">For verified IMDb titles missing from your library when Stremio sync is enabled.</div>
+                    </div>
+                    <div class="mpv-form-group">
+                        <label class="mpv-checkbox-group mpv-toggle-row">
+                            <span>Sync progress on exit</span>
+                            <span class="mpv-toggle-track">
+                                <input type="checkbox" role="switch" id="mpv-stremio-flush" ${stremio.flushOnExit !== false ? "checked" : ""}>
+                                <span class="mpv-toggle-thumb" aria-hidden="true"></span>
+                            </span>
+                        </label>
                         <div class="mpv-help">Controls the final Stremio update on exit. Periodic updates continue while sync is enabled.</div>
                     </div>
                     <div class="mpv-form-group">
@@ -2932,7 +2935,6 @@
           GM_setValue("iconMode", "default");
           updateButtonInfo();
           settings.providers = [...DEFAULT_ACTIVE];
-          settings.autoFetch = true;
           settings.playlistMode = "batch";
           settings.extraEpisodes = 2;
           settings.mpvShortcut = "v";
@@ -3344,15 +3346,15 @@
     GM_setValue("extraEpisodes", settings.extraEpisodes);
     settings.playlistMode = selectedMode ? selectedMode.value : "batch";
     GM_setValue("playlistMode", settings.playlistMode);
-    GM_setValue(
-      "playlistHistoryMode",
-      modal.querySelector('input[name="mpv-playlist-history"]:checked')?.value === "unwatched" ? "unwatched" : "sequential"
-    );
+    const autoFetchMode = modal.querySelector('input[name="mpv-auto-fetch-mode"]:checked')?.value;
+    const autoFetchEnabled = autoFetchMode !== "off";
+    GM_setValue("autofetch", autoFetchEnabled);
+    GM_setValue("playlistHistoryMode", autoFetchMode === "unwatched" ? "unwatched" : "sequential");
     GM_setValue(
       "stremioSettings",
       (0, import_stremio_protocol3.sanitizeStremioSettings)({
         resume: modal.querySelector('input[name="mpv-stremio-resume"]:checked')?.value,
-        libraryCreation: modal.querySelector('input[name="mpv-stremio-library"]:checked')?.value,
+        libraryCreation: modal.querySelector("#mpv-stremio-library")?.value,
         flushOnExit: modal.querySelector("#mpv-stremio-flush")?.checked
       })
     );
@@ -3367,8 +3369,6 @@
     const debugToggle = modal.querySelector(".mpv-debug-toggle");
     const debugEnabled = debugToggle ? debugToggle.dataset.enabled === "true" : GM_getValue("debug", false);
     GM_setValue("debug", debugEnabled);
-    settings.autoFetch = modal.querySelector("#mpv-auto-fetch").checked;
-    GM_setValue("autofetch", settings.autoFetch);
     GM_setValue("configVersion", CURRENT_CONFIG_VERSION);
     const iconModeSelect = modal.querySelector("#mpv-icon-mode");
     const validIconModes = ["default", "config-only", "compact", "disabled"];
@@ -3380,7 +3380,7 @@
     try {
       const bridgeConfig = {
         configVersion: CURRENT_CONFIG_VERSION,
-        autoFetch: { enabled: settings.autoFetch },
+        autoFetch: { enabled: autoFetchEnabled },
         extraEpisodes: settings.extraEpisodes,
         providers: settings.providers,
         playlistMode: settings.playlistMode,

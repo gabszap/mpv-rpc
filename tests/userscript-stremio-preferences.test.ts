@@ -8,18 +8,31 @@ it("reads the latest saved Stremio choices for each opening", async () => {
     ]);
     vi.stubGlobal("GM_getValue", (key: string, fallback: unknown) => stored.get(key) ?? fallback);
     try {
-        const { readStremioPreferences } = await import("../stremio-mpv-bridge/userscript/src/settings.js");
+        const { readAutoFetchMode, readStremioPreferences } = await import(
+            "../stremio-mpv-bridge/userscript/src/settings.js"
+        );
         const first = readStremioPreferences();
+        expect(readAutoFetchMode()).toBe("unwatched");
 
         stored.set("stremioSettings", { sync: false, libraryCreation: "off" });
-        stored.set("playlistHistoryMode", "sequential");
+        stored.set("autofetch", false);
 
         expect(first).toEqual({
-            stremioSettings: { resume: "ask", flushOnExit: false },
+            stremioSettings: { resume: "ask", libraryCreation: "off", flushOnExit: false },
             playlistHistoryMode: "unwatched",
         });
+        expect(readAutoFetchMode()).toBe("off");
         expect(readStremioPreferences()).toEqual({
-            stremioSettings: { libraryCreation: "off" },
+            stremioSettings: { resume: "never", libraryCreation: "off" },
+            playlistHistoryMode: "sequential",
+        });
+
+        stored.set("autofetch", true);
+        stored.set("playlistHistoryMode", "sequential");
+        stored.set("stremioSettings", { resume: "inherit", libraryCreation: "inherit" });
+        expect(readAutoFetchMode()).toBe("sequential");
+        expect(readStremioPreferences()).toEqual({
+            stremioSettings: { resume: "never", libraryCreation: "off" },
             playlistHistoryMode: "sequential",
         });
     } finally {
