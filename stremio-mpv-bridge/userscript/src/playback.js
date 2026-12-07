@@ -1,6 +1,6 @@
 // Click handler that resolves streams for the current content and sends them to MPV.
 
-import { selectFollowingEpisodes } from "../../shared/playlist-selection.js";
+import { catalogEpisodes, getSeriesEpisodeVideoId, selectFollowingEpisodes } from "../../shared/playlist-selection.js";
 import {
     CINEMETA_URL,
     createStremioMetadataResolver,
@@ -14,7 +14,7 @@ import { settings } from "./settings.js";
 import { buildStreamUrl, fetchStreamList, mapWithConcurrency, STREAM_FETCH_CONCURRENCY } from "./stream-fetch.js";
 import { extractReleaseGroup, findBestStream } from "./stream-selection.js";
 import { notify, showNowPlayingWidget, showToast } from "./toasts.js";
-import { parseCurrentURL } from "./url-parser.js";
+import { isRealImdbId, parseCurrentURL } from "./url-parser.js";
 
 const metadata = createStremioMetadataResolver({
     request: async (url) => {
@@ -75,14 +75,25 @@ export async function handleMPVClick(e) {
                   : `Batch | Extra: ${settings.extraEpisodes}`;
         notify(`Mode: ${modeText}`, "info");
 
-        const meta = await resolveRouteMetadata(content, activeProviders, limit, isCurrent, navigation.signal);
+        let meta = await resolveRouteMetadata(content, activeProviders, limit, isCurrent, navigation.signal);
         if (!isCurrent()) return;
         let watched = null;
-        if (content.playlistHistoryMode === "unwatched" && limit > 0) {
-            const watchedVideoIds = meta.length ? await readPlaylistHistory(profile, content) : null;
+        const nativeCatalog = !isRealImdbId(content.libraryItemId);
+        if (content.playlistHistoryMode === "unwatched" && (nativeCatalog || limit > 0)) {
+            const history = nativeCatalog || meta.length ? await readPlaylistHistory(profile, content) : null;
             if (!isCurrent()) return;
-            if (watchedVideoIds) watched = new Set(watchedVideoIds);
-            else notify("Stremio history unavailable. Queuing episodes in order.", "info");
+            const knownEpisodes = nativeCatalog ? catalogEpisodes(history?.videoIds, content.streamId) : [];
+            if (knownEpisodes.length) {
+                const titles = new Map(meta.map(({ videoId, title }) => [videoId, title]));
+                meta = knownEpisodes.map((episode) => ({ ...episode, title: titles.get(episode.videoId) }));
+                content.catalogVideoIds = history.videoIds;
+                content.mappingVerified = content.libraryItemId !== content.streamId;
+            }
+            if (history && (!nativeCatalog || knownEpisodes.length)) {
+                watched = new Set(history.watchedVideoIds);
+            } else if (limit > 0) {
+                notify("Stremio history unavailable. Queuing episodes in order.", "info");
+            }
         }
         const playlist = await collectStreams(content, limit, meta, isCurrent, watched);
         if (!isCurrent()) return;
@@ -145,7 +156,7 @@ async function resolveRouteMetadata(content, providers, limit, isCurrent, signal
     }
     return videos.flatMap((video) => {
         const position = parseSeriesVideoPosition(video?.id, streamId);
-        return position?.season > 0 ? [{ ...position, title: video.title }] : [];
+        return position?.season > 0 ? [{ ...position, videoId: video.id, title: video.title }] : [];
     });
 }
 
@@ -166,7 +177,7 @@ async function collectStreams(content, limit, discoveredEpisodes, isCurrent, wat
 
     let inferredGroup = null;
 
-    const fetchWithProviders = async (season, ep) => {
+    const fetchWithProviders = async (season, ep, videoId) => {
         for (const p of settings.providers) {
             if (!isCurrent()) return null;
             if (!p.enabled || !p.url) continue;
@@ -174,7 +185,8 @@ async function collectStreams(content, limit, discoveredEpisodes, isCurrent, wat
             const providerSeriesId = content.streamId || content.imdbId || content.seriesId;
             if (!providerSeriesId) continue;
 
-            const streams = await fetchStreams(p.url, providerSeriesId, season, ep);
+            const selectedVideoId = videoId ?? getSeriesEpisodeVideoId(providerSeriesId, season, ep);
+            const streams = await fetchStreams(p.url, providerSeriesId, season, ep, selectedVideoId);
             const streamItem = findBestStream(streams, season, ep, inferredGroup, content.name);
             if (streamItem) {
                 if (!inferredGroup && streamItem.title) {
@@ -185,6 +197,7 @@ async function collectStreams(content, limit, discoveredEpisodes, isCurrent, wat
                     ...streamItem,
                     imdbId: content.imdbId,
                     streamId: providerSeriesId,
+                    videoId: selectedVideoId,
                     season: season,
                     episode: ep,
                     type: content.type,
@@ -195,7 +208,7 @@ async function collectStreams(content, limit, discoveredEpisodes, isCurrent, wat
     };
 
     notify(`Fetching S${content.season}E${content.episode}...`);
-    const firstItem = await fetchWithProviders(content.season, content.episode);
+    const firstItem = await fetchWithProviders(content.season, content.episode, content.videoId);
     if (!firstItem || !isCurrent()) return [];
     addItem(firstItem);
 
@@ -213,7 +226,7 @@ async function collectStreams(content, limit, discoveredEpisodes, isCurrent, wat
                 const batch = nextEpisodes.slice(start, start + limit + 1 - items.length);
                 const nextItems = await mapWithConcurrency(batch, STREAM_FETCH_CONCURRENCY, async (ep) => {
                     notify(`Fetching S${ep.season}E${ep.episode}${ep.title ? ` - ${ep.title}` : ""}...`);
-                    return fetchWithProviders(ep.season, ep.episode);
+                    return fetchWithProviders(ep.season, ep.episode, ep.videoId);
                 });
                 for (const item of nextItems) {
                     if (item) addItem(item);
@@ -270,8 +283,8 @@ function gmRequest(url, timeoutMs) {
     });
 }
 
-async function fetchStreams(baseUrl, id, season, episode) {
-    const url = buildStreamUrl(baseUrl, id, season, episode);
+async function fetchStreams(baseUrl, id, season, episode, videoId) {
+    const url = buildStreamUrl(baseUrl, id, season, episode, videoId);
     return fetchStreamList(url, gmRequest, {
         onRetry: (attempt, attempts) =>
             notify(`Retrying stream fetch for S${season}E${episode} (attempt ${attempt}/${attempts})...`),

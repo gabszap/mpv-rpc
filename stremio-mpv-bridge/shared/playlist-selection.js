@@ -1,4 +1,26 @@
+const { parseSeriesVideoPosition } = require("./stremio-metadata.js");
+
 const HISTORY_LOOKAHEAD = 10;
+
+function getSeriesEpisodeVideoId(streamId, season, episode) {
+    return streamId.startsWith("kitsu:") && season === 1
+        ? `${streamId}:${episode}`
+        : `${streamId}:${season}:${episode}`;
+}
+
+function catalogEpisodes(videoIds, streamId) {
+    const episodes = [];
+    const seen = new Set();
+    for (const videoId of videoIds ?? []) {
+        const position = parseSeriesVideoPosition(videoId, streamId);
+        if (!position || position.season < 1) continue;
+        const key = `${position.season}:${position.episode}`;
+        if (seen.has(key)) return [];
+        seen.add(key);
+        episodes.push({ ...position, videoId });
+    }
+    return episodes;
+}
 
 function selectFollowingEpisodes(episodes, content, limit, watched) {
     const { season, episode, streamId } = content;
@@ -11,7 +33,7 @@ function selectFollowingEpisodes(episodes, content, limit, watched) {
 
     const seen = new Set();
     const unwatched = following.filter((candidate) => {
-        const videoId = `${streamId}:${candidate.season}:${candidate.episode}`;
+        const videoId = candidate.videoId ?? getSeriesEpisodeVideoId(streamId, candidate.season, candidate.episode);
         if (seen.has(videoId) || watched.has(videoId)) return false;
         seen.add(videoId);
         return true;
@@ -19,4 +41,4 @@ function selectFollowingEpisodes(episodes, content, limit, watched) {
     return unwatched.slice(0, limit + HISTORY_LOOKAHEAD);
 }
 
-module.exports = { HISTORY_LOOKAHEAD, selectFollowingEpisodes };
+module.exports = { HISTORY_LOOKAHEAD, catalogEpisodes, getSeriesEpisodeVideoId, selectFollowingEpisodes };

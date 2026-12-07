@@ -223,7 +223,9 @@ The userscript includes a settings modal (“MPV Bridge Settings”) that lets y
 - Extra episodes count (only in batch mode)
 - Keyboard shortcut (default `v`)
 
-Under **Episodes to queue**, choose **Next unwatched episodes** to apply the active Stremio profile's watched history to the initial MPV playlist and AutoFetch. The episode you choose always opens first, and items already queued keep their order. The setting takes effect the next time you open an episode. **Next episodes in order** is the default. The bridge uses sequential order when it cannot verify watched history against the IMDb series and its Cinemeta catalog.
+Under **Episodes to queue**, choose **Next unwatched episodes** to apply the active Stremio profile's watched history to the initial MPV playlist and AutoFetch. The episode you choose always opens first, and items already queued keep their order. The setting takes effect the next time you open an episode. **Next episodes in order** is the default.
+
+IMDb series use their Cinemeta catalog. For series and anime with addon-specific IDs, the bridge checks the metadata addons installed in the active Stremio profile over HTTPS. It uses the Stremio watched order and keeps the exact episode IDs, including Kitsu and MAL entries that use IMDb video IDs. If the catalog or watched history is ambiguous, unavailable or inconsistent, the bridge queues episodes in order.
 
 #### Userscript bridge URL (port mismatch)
 
@@ -598,7 +600,9 @@ O userscript tem um modal (“MPV Bridge Settings”) com:
 - Quantidade de episódios extras (apenas no modo batch)
 - Atalho de teclado (padrão `v`)
 
-Em **Episodes to queue**, selecione **Next unwatched episodes** para usar o histórico do perfil ativo do Stremio na fila inicial do MPV e no AutoFetch. O episódio escolhido sempre abre primeiro e os itens já enfileirados mantêm sua ordem. A preferência vale na próxima abertura. **Next episodes in order** é o padrão. O bridge usa a ordem sequencial quando o histórico não pode ser confirmado pelo ID IMDb da série e pelo catálogo do Cinemeta.
+Em **Episodes to queue**, selecione **Next unwatched episodes** para usar o histórico do perfil ativo do Stremio na fila inicial do MPV e no AutoFetch. O episódio escolhido sempre abre primeiro e os itens já enfileirados mantêm sua ordem. A preferência vale na próxima abertura. **Next episodes in order** é o padrão.
+
+Séries com ID IMDb usam o catálogo do Cinemeta. Para séries e animes com IDs próprios, o bridge consulta por HTTPS os addons de metadados instalados no perfil ativo. Ele usa a ordem de assistidos do Stremio e preserva os IDs exatos dos episódios, incluindo Kitsu e entradas MAL com episódios IMDb. Quando o catálogo ou o histórico fica indisponível, ambíguo ou inconsistente, a fila segue em ordem sequencial.
 
 #### URL do bridge no userscript (mismatch de porta)
 

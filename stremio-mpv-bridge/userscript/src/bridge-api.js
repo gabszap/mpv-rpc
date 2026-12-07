@@ -2,6 +2,7 @@
 
 import { CONFIG } from "./constants.js";
 import { STREMIO_PLAYBACK_PROTOCOL, diagnosticSessionId, diagnosticVersion } from "../../shared/stremio-protocol.js";
+import { verifyCatalogVideoIds } from "../../shared/stremio-metadata.js";
 import { log } from "./logging.js";
 import { fingerprintStremioProfile, readActiveStremioProfile } from "./profile-auth.js";
 import { settings } from "./settings.js";
@@ -47,7 +48,7 @@ function postProfileStatus(route, data, timeout = 3000) {
 export async function readPlaylistHistory(profile, { libraryItemId, videoId }) {
     if (!profile || !libraryItemId || !videoId) return null;
     try {
-        const { watchedVideoIds } = await postProfileStatus(
+        const { watchedVideoIds, catalogVideoIds } = await postProfileStatus(
             "/playlist/history",
             {
                 profile,
@@ -55,9 +56,10 @@ export async function readPlaylistHistory(profile, { libraryItemId, videoId }) {
             },
             4000,
         );
-        return Array.isArray(watchedVideoIds) && watchedVideoIds.every((id) => typeof id === "string")
-            ? watchedVideoIds
-            : null;
+        if (!Array.isArray(watchedVideoIds) || !watchedVideoIds.every((id) => typeof id === "string")) return null;
+        const videoIds = verifyCatalogVideoIds(catalogVideoIds, videoId);
+        if (!isRealImdbId(libraryItemId) && !videoIds) return null;
+        return { watchedVideoIds, videoIds };
     } catch {
         return null;
     }

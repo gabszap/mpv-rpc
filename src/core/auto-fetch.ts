@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { getSeriesVideoRoot } from "../../stremio-mpv-bridge/shared/stremio-metadata";
 import type { MpvData } from "../integrations/mpv";
 import { readStremioPlaybackContext, type StremioPlaybackContext } from "../stremio-sync/context";
 import {
@@ -102,9 +103,11 @@ export async function checkAndTriggerAutoFetch(data: MpvData): Promise<void> {
 
     const context = readStremioPlaybackContext(data);
     const identity = context && getCanonicalStremioIdentity(resolveLegacyPosition(context, data), data);
+    const nativeSeries =
+        identity?.context.sessionId && getSeriesVideoRoot(identity.videoId) === identity.context.libraryItemId;
     if (
-        !identity?.context.imdbId ||
-        !identity.videoId ||
+        !identity?.videoId ||
+        (!identity.context.imdbId && !nativeSeries) ||
         identity.context.type !== "series" ||
         identity.season === null ||
         identity.season < 1 ||

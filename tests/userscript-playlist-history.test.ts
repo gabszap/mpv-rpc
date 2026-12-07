@@ -82,7 +82,7 @@ describe("userscript history playlist", () => {
         });
         bridge.readPlaylistHistory.mockImplementation(async () => {
             if (switchProfile) profile = "b";
-            return watched;
+            return watched ? { watchedVideoIds: watched, videoIds: null } : null;
         });
         await handleMPVClick(event);
         if (!expected) {
@@ -91,5 +91,36 @@ describe("userscript history playlist", () => {
         }
         expect(bridge.sendToMPV).toHaveBeenCalledOnce();
         expect(bridge.sendToMPV.mock.calls[0][0].map((item: { episode: number }) => item.episode)).toEqual(expected);
+    });
+
+    it("uses the addon catalog's exact Kitsu ids when the stream addon offers no metadata", async () => {
+        vi.stubGlobal("window", {
+            location: { hash: "#/detail/series/kitsu:123/kitsu:123:9" },
+            addEventListener() {},
+            removeEventListener() {},
+        });
+        vi.stubGlobal("document", { getElementById: () => ({ classList: { add() {}, remove() {} } }) });
+        vi.stubGlobal("localStorage", {
+            getItem: () => JSON.stringify({ auth: { user: { _id: "profile-a" }, key: "key-a" } }),
+        });
+        const requested: string[] = [];
+        vi.stubGlobal("GM_xmlhttpRequest", ({ url, onload }: { url: string; onload: (r: object) => void }) => {
+            if (url.includes("/meta/")) return onload({ status: 404, responseText: "{}" });
+            const id = url.split("/").at(-1)?.slice(0, -5) ?? "";
+            requested.push(id);
+            onload({
+                status: 200,
+                responseText: JSON.stringify({
+                    streams: [{ url: `https://media.test/${id}`, title: `Sample S01E${id.split(":").at(-1)} 1080p` }],
+                }),
+            });
+        });
+        bridge.readPlaylistHistory.mockResolvedValue({
+            watchedVideoIds: ["kitsu:123:9", "kitsu:123:10"],
+            videoIds: ["kitsu:123:9", "kitsu:123:10", "kitsu:123:1:11", "kitsu:123:12"],
+        });
+        await handleMPVClick(event);
+        expect(bridge.sendToMPV.mock.calls[0][0].map((item) => item.episode)).toEqual([9, 11, 12]);
+        expect(requested).toEqual(["kitsu:123:9", "kitsu:123:1:11", "kitsu:123:12"]);
     });
 });

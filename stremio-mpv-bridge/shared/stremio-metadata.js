@@ -27,6 +27,12 @@ function parseSeriesVideoPosition(videoId, seriesId) {
     return Number.isSafeInteger(season) && Number.isSafeInteger(episode) && episode > 0 ? { season, episode } : null;
 }
 
+function getSeriesVideoRoot(videoId) {
+    if (typeof videoId !== "string" || videoId.length > 128) return null;
+    const root = /^(tt\d+|[a-z][\w-]*:\d+):\d+:\d+$/i.exec(videoId)?.[1] ?? /^(kitsu:\d+):\d+$/i.exec(videoId)?.[1];
+    return root && parseSeriesVideoPosition(videoId, root) ? root : null;
+}
+
 function readStremioMetadata(payload, { id, type, videoId, allowInferredCatalog = false, aliases = [] }) {
     const meta = payload?.meta;
     if (!isRecord(meta)) return UNAVAILABLE;
@@ -117,6 +123,7 @@ module.exports = {
     CINEMETA_URL,
     createStremioMetadataResolver,
     parseSeriesVideoPosition,
+    getSeriesVideoRoot,
     readStremioMetadata,
     stremioMetadataUrl,
     verifyCatalogVideoIds,

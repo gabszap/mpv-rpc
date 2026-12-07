@@ -84,31 +84,6 @@
     }
   });
 
-  // stremio-mpv-bridge/shared/playlist-selection.js
-  var require_playlist_selection = __commonJS({
-    "stremio-mpv-bridge/shared/playlist-selection.js"(exports, module) {
-      var HISTORY_LOOKAHEAD = 10;
-      function selectFollowingEpisodes2(episodes, content, limit, watched) {
-        const { season, episode, streamId } = content;
-        const following = episodes.filter((candidate) => {
-          if (candidate.season == null || candidate.episode == null) return false;
-          return candidate.season > season || candidate.season === season && candidate.episode > episode;
-        });
-        following.sort((a, b) => a.season - b.season || a.episode - b.episode);
-        if (!watched) return following.slice(0, limit);
-        const seen = /* @__PURE__ */ new Set();
-        const unwatched = following.filter((candidate) => {
-          const videoId = `${streamId}:${candidate.season}:${candidate.episode}`;
-          if (seen.has(videoId) || watched.has(videoId)) return false;
-          seen.add(videoId);
-          return true;
-        });
-        return unwatched.slice(0, limit + HISTORY_LOOKAHEAD);
-      }
-      module.exports = { HISTORY_LOOKAHEAD, selectFollowingEpisodes: selectFollowingEpisodes2 };
-    }
-  });
-
   // stremio-mpv-bridge/shared/stremio-metadata.js
   var require_stremio_metadata = __commonJS({
     "stremio-mpv-bridge/shared/stremio-metadata.js"(exports, module) {
@@ -137,6 +112,11 @@
         const episode = Number(match[2]);
         return Number.isSafeInteger(season) && Number.isSafeInteger(episode) && episode > 0 ? { season, episode } : null;
       }
+      function getSeriesVideoRoot(videoId) {
+        if (typeof videoId !== "string" || videoId.length > 128) return null;
+        const root = /^(tt\d+|[a-z][\w-]*:\d+):\d+:\d+$/i.exec(videoId)?.[1] ?? /^(kitsu:\d+):\d+$/i.exec(videoId)?.[1];
+        return root && parseSeriesVideoPosition2(videoId, root) ? root : null;
+      }
       function readStremioMetadata(payload, { id, type, videoId, allowInferredCatalog = false, aliases = [] }) {
         const meta = payload?.meta;
         if (!isRecord(meta)) return UNAVAILABLE;
@@ -157,7 +137,7 @@
         }
         return { status: "verified", meta };
       }
-      function verifyCatalogVideoIds(ids, videoId) {
+      function verifyCatalogVideoIds2(ids, videoId) {
         if (!Array.isArray(ids) || ids.length === 0 || ids.length > 1e4 || !ids.every((id) => typeof id === "string" && id.length > 0 && id.length <= 128) || new Set(ids).size !== ids.length || videoId && !ids.includes(videoId))
           return null;
         return ids;
@@ -208,10 +188,53 @@
         CINEMETA_URL: CINEMETA_URL2,
         createStremioMetadataResolver: createStremioMetadataResolver2,
         parseSeriesVideoPosition: parseSeriesVideoPosition2,
+        getSeriesVideoRoot,
         readStremioMetadata,
         stremioMetadataUrl,
-        verifyCatalogVideoIds
+        verifyCatalogVideoIds: verifyCatalogVideoIds2
       };
+    }
+  });
+
+  // stremio-mpv-bridge/shared/playlist-selection.js
+  var require_playlist_selection = __commonJS({
+    "stremio-mpv-bridge/shared/playlist-selection.js"(exports, module) {
+      var { parseSeriesVideoPosition: parseSeriesVideoPosition2 } = require_stremio_metadata();
+      var HISTORY_LOOKAHEAD = 10;
+      function getSeriesEpisodeVideoId2(streamId, season, episode) {
+        return streamId.startsWith("kitsu:") && season === 1 ? `${streamId}:${episode}` : `${streamId}:${season}:${episode}`;
+      }
+      function catalogEpisodes2(videoIds, streamId) {
+        const episodes = [];
+        const seen = /* @__PURE__ */ new Set();
+        for (const videoId of videoIds ?? []) {
+          const position = parseSeriesVideoPosition2(videoId, streamId);
+          if (!position || position.season < 1) continue;
+          const key = `${position.season}:${position.episode}`;
+          if (seen.has(key)) return [];
+          seen.add(key);
+          episodes.push({ ...position, videoId });
+        }
+        return episodes;
+      }
+      function selectFollowingEpisodes2(episodes, content, limit, watched) {
+        const { season, episode, streamId } = content;
+        const following = episodes.filter((candidate) => {
+          if (candidate.season == null || candidate.episode == null) return false;
+          return candidate.season > season || candidate.season === season && candidate.episode > episode;
+        });
+        following.sort((a, b) => a.season - b.season || a.episode - b.episode);
+        if (!watched) return following.slice(0, limit);
+        const seen = /* @__PURE__ */ new Set();
+        const unwatched = following.filter((candidate) => {
+          const videoId = candidate.videoId ?? getSeriesEpisodeVideoId2(streamId, candidate.season, candidate.episode);
+          if (seen.has(videoId) || watched.has(videoId)) return false;
+          seen.add(videoId);
+          return true;
+        });
+        return unwatched.slice(0, limit + HISTORY_LOOKAHEAD);
+      }
+      module.exports = { HISTORY_LOOKAHEAD, catalogEpisodes: catalogEpisodes2, getSeriesEpisodeVideoId: getSeriesEpisodeVideoId2, selectFollowingEpisodes: selectFollowingEpisodes2 };
     }
   });
 
@@ -541,6 +564,7 @@
 
   // stremio-mpv-bridge/userscript/src/bridge-api.js
   var import_stremio_protocol = __toESM(require_stremio_protocol());
+  var import_stremio_metadata = __toESM(require_stremio_metadata());
 
   // stremio-mpv-bridge/userscript/src/logging.js
   function log(...args) {
@@ -778,7 +802,7 @@
   async function readPlaylistHistory(profile, { libraryItemId, videoId }) {
     if (!profile || !libraryItemId || !videoId) return null;
     try {
-      const { watchedVideoIds } = await postProfileStatus(
+      const { watchedVideoIds, catalogVideoIds } = await postProfileStatus(
         "/playlist/history",
         {
           profile,
@@ -786,7 +810,10 @@
         },
         4e3
       );
-      return Array.isArray(watchedVideoIds) && watchedVideoIds.every((id) => typeof id === "string") ? watchedVideoIds : null;
+      if (!Array.isArray(watchedVideoIds) || !watchedVideoIds.every((id) => typeof id === "string")) return null;
+      const videoIds = (0, import_stremio_metadata.verifyCatalogVideoIds)(catalogVideoIds, videoId);
+      if (!isRealImdbId(libraryItemId) && !videoIds) return null;
+      return { watchedVideoIds, videoIds };
     } catch {
       return null;
     }
@@ -1296,7 +1323,7 @@
 
   // stremio-mpv-bridge/userscript/src/playback.js
   var import_playlist_selection = __toESM(require_playlist_selection());
-  var import_stremio_metadata = __toESM(require_stremio_metadata());
+  var import_stremio_metadata2 = __toESM(require_stremio_metadata());
 
   // stremio-mpv-bridge/userscript/src/stream-fetch.js
   var STREAM_FETCH_TIMEOUT_MS = 3e4;
@@ -1304,7 +1331,8 @@
   var STREAM_FETCH_RETRY_DELAY_MS = 1e3;
   var STREAM_FETCH_SLOW_AFTER_MS = 5e3;
   var STREAM_FETCH_CONCURRENCY = 3;
-  function buildStreamUrl(baseUrl, id, season, episode) {
+  function buildStreamUrl(baseUrl, id, season, episode, videoId) {
+    if (videoId) return `${baseUrl}/stream/series/${videoId}.json`;
     if (id.startsWith("kitsu:")) {
       return `${baseUrl}/stream/series/${id}:${episode}.json`;
     }
@@ -1377,7 +1405,7 @@
   }
 
   // stremio-mpv-bridge/userscript/src/playback.js
-  var metadata = (0, import_stremio_metadata.createStremioMetadataResolver)({
+  var metadata = (0, import_stremio_metadata2.createStremioMetadataResolver)({
     request: async (url) => {
       const response = await gmRequest(url, 3e3);
       return response.kind === "response" && response.status === 200 ? JSON.parse(response.body) : null;
@@ -1418,14 +1446,25 @@
       content.playlistHistoryMode = settings.playlistHistoryMode;
       const modeText = settings.playlistMode === "all" ? "Load All" : settings.playlistMode === "single" ? "Single" : `Batch | Extra: ${settings.extraEpisodes}`;
       notify(`Mode: ${modeText}`, "info");
-      const meta = await resolveRouteMetadata(content, activeProviders, limit, isCurrent, navigation.signal);
+      let meta = await resolveRouteMetadata(content, activeProviders, limit, isCurrent, navigation.signal);
       if (!isCurrent()) return;
       let watched = null;
-      if (content.playlistHistoryMode === "unwatched" && limit > 0) {
-        const watchedVideoIds = meta.length ? await readPlaylistHistory(profile, content) : null;
+      const nativeCatalog = !isRealImdbId(content.libraryItemId);
+      if (content.playlistHistoryMode === "unwatched" && (nativeCatalog || limit > 0)) {
+        const history = nativeCatalog || meta.length ? await readPlaylistHistory(profile, content) : null;
         if (!isCurrent()) return;
-        if (watchedVideoIds) watched = new Set(watchedVideoIds);
-        else notify("Stremio history unavailable. Queuing episodes in order.", "info");
+        const knownEpisodes = nativeCatalog ? (0, import_playlist_selection.catalogEpisodes)(history?.videoIds, content.streamId) : [];
+        if (knownEpisodes.length) {
+          const titles = new Map(meta.map(({ videoId, title }) => [videoId, title]));
+          meta = knownEpisodes.map((episode) => ({ ...episode, title: titles.get(episode.videoId) }));
+          content.catalogVideoIds = history.videoIds;
+          content.mappingVerified = content.libraryItemId !== content.streamId;
+        }
+        if (history && (!nativeCatalog || knownEpisodes.length)) {
+          watched = new Set(history.watchedVideoIds);
+        } else if (limit > 0) {
+          notify("Stremio history unavailable. Queuing episodes in order.", "info");
+        }
       }
       const playlist = await collectStreams(content, limit, meta, isCurrent, watched);
       if (!isCurrent()) return;
@@ -1461,7 +1500,7 @@
     };
     const [native, stream] = await Promise.all([
       seriesId !== streamId || !imdbId ? readNativeMeta() : null,
-      imdbId && (seriesId === streamId || limit > 0) ? read(import_stremio_metadata.CINEMETA_URL, imdbId) : null
+      imdbId && (seriesId === streamId || limit > 0) ? read(import_stremio_metadata2.CINEMETA_URL, imdbId) : null
     ]);
     if (!isCurrent()) return [];
     const streamMeta = stream?.status === "verified" ? stream.meta : null;
@@ -1483,8 +1522,8 @@
       }
     }
     return videos.flatMap((video) => {
-      const position = (0, import_stremio_metadata.parseSeriesVideoPosition)(video?.id, streamId);
-      return position?.season > 0 ? [{ ...position, title: video.title }] : [];
+      const position = (0, import_stremio_metadata2.parseSeriesVideoPosition)(video?.id, streamId);
+      return position?.season > 0 ? [{ ...position, videoId: video.id, title: video.title }] : [];
     });
   }
   async function collectStreams(content, limit, discoveredEpisodes, isCurrent, watched) {
@@ -1501,14 +1540,15 @@
       return true;
     };
     let inferredGroup = null;
-    const fetchWithProviders = async (season, ep) => {
+    const fetchWithProviders = async (season, ep, videoId) => {
       for (const p of settings.providers) {
         if (!isCurrent()) return null;
         if (!p.enabled || !p.url) continue;
         log(`Trying ${p.name || p.id} for S${season}E${ep}...`);
         const providerSeriesId = content.streamId || content.imdbId || content.seriesId;
         if (!providerSeriesId) continue;
-        const streams = await fetchStreams(p.url, providerSeriesId, season, ep);
+        const selectedVideoId = videoId ?? (0, import_playlist_selection.getSeriesEpisodeVideoId)(providerSeriesId, season, ep);
+        const streams = await fetchStreams(p.url, providerSeriesId, season, ep, selectedVideoId);
         const streamItem = findBestStream(streams, season, ep, inferredGroup, content.name);
         if (streamItem) {
           if (!inferredGroup && streamItem.title) {
@@ -1519,6 +1559,7 @@
             ...streamItem,
             imdbId: content.imdbId,
             streamId: providerSeriesId,
+            videoId: selectedVideoId,
             season,
             episode: ep,
             type: content.type
@@ -1528,7 +1569,7 @@
       return null;
     };
     notify(`Fetching S${content.season}E${content.episode}...`);
-    const firstItem = await fetchWithProviders(content.season, content.episode);
+    const firstItem = await fetchWithProviders(content.season, content.episode, content.videoId);
     if (!firstItem || !isCurrent()) return [];
     addItem(firstItem);
     if (content.type === "series" && limit > 0) {
@@ -1542,7 +1583,7 @@
           const batch = nextEpisodes.slice(start, start + limit + 1 - items.length);
           const nextItems = await mapWithConcurrency(batch, STREAM_FETCH_CONCURRENCY, async (ep) => {
             notify(`Fetching S${ep.season}E${ep.episode}${ep.title ? ` - ${ep.title}` : ""}...`);
-            return fetchWithProviders(ep.season, ep.episode);
+            return fetchWithProviders(ep.season, ep.episode, ep.videoId);
           });
           for (const item of nextItems) {
             if (item) addItem(item);
@@ -1596,8 +1637,8 @@
       });
     });
   }
-  async function fetchStreams(baseUrl, id, season, episode) {
-    const url = buildStreamUrl(baseUrl, id, season, episode);
+  async function fetchStreams(baseUrl, id, season, episode, videoId) {
+    const url = buildStreamUrl(baseUrl, id, season, episode, videoId);
     return fetchStreamList(url, gmRequest, {
       onRetry: (attempt, attempts) => notify(`Retrying stream fetch for S${season}E${episode} (attempt ${attempt}/${attempts})...`),
       onSlow: () => notify(`Still waiting for S${season}E${episode}: this provider is slow...`)

@@ -27,6 +27,7 @@ export function parseSeriesVideoPosition(
     seriesId?: string,
 ): { season: number; episode: number } | null;
 export function verifyCatalogVideoIds(ids: unknown, videoId?: string): string[] | null;
+export function getSeriesVideoRoot(videoId: unknown): string | null;
 
 export function createStremioMetadataResolver(options: {
     request: (url: string, signal?: AbortSignal) => Promise<unknown>;

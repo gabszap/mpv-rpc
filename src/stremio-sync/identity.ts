@@ -1,3 +1,4 @@
+import { parseSeriesVideoPosition } from "../../stremio-mpv-bridge/shared/stremio-metadata";
 import { type CanonicalEpisodePosition, resolveCanonicalSplitPartEpisode } from "../core/canonical-episode";
 import { normalizeTitleTokens } from "../core/title-tokens";
 import type { MpvData } from "../integrations/mpv";
@@ -32,6 +33,10 @@ export function buildVideoIdWhenSafe(
     }
 
     if (context.type === "series" && context.imdbId && position.season !== null && position.episode !== null) {
+        if (context.sessionId && context.videoId) {
+            const declared = parseSeriesVideoPosition(context.videoId, context.imdbId);
+            if (declared?.season === position.season && declared.episode === position.episode) return context.videoId;
+        }
         return `${context.imdbId}:${position.season}:${position.episode}`;
     }
 

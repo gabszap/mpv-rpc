@@ -7,10 +7,16 @@ const fs = require("node:fs");
 const crypto = require("node:crypto");
 const net = require("node:net");
 const { readPlaylistHistory } = require("./playlist-history");
-const { HISTORY_LOOKAHEAD, selectFollowingEpisodes } = require("./shared/playlist-selection");
+const {
+    HISTORY_LOOKAHEAD,
+    catalogEpisodes,
+    getSeriesEpisodeVideoId,
+    selectFollowingEpisodes,
+} = require("./shared/playlist-selection");
 const { extractReleaseGroup, findBestStream: findBestStreamShared } = require("./shared/stream-selection");
 const {
     createStremioMetadataResolver,
+    getSeriesVideoRoot,
     parseSeriesVideoPosition,
     verifyCatalogVideoIds,
 } = require("./shared/stremio-metadata");
@@ -336,6 +342,10 @@ function parseCanonicalSeriesVideoId(value) {
 
 function buildTargetAutoFetchedVideoId(sourceContext, item, target) {
     const itemVideoId = readNonEmptyString(item.videoId);
+    if (sourceContext.sessionId && !target.imdbId) {
+        const root = getSeriesVideoRoot(sourceContext.videoId);
+        return matchesSeriesPosition(itemVideoId, root, target.season, target.episode) ? itemVideoId : null;
+    }
     const itemCanonicalVideoId = parseCanonicalSeriesVideoId(itemVideoId);
     if (itemCanonicalVideoId) {
         const matchesTarget =
@@ -363,6 +373,12 @@ function buildTargetAutoFetchedVideoId(sourceContext, item, target) {
     }
 
     return `${sourceVideoId.imdbId}:${target.season}:${target.episode}`;
+}
+
+function matchesSeriesPosition(videoId, root, season, episode) {
+    if (!root) return false;
+    const position = parseSeriesVideoPosition(videoId, root);
+    return Boolean(position && position.season === season && position.episode === episode);
 }
 
 function buildAutoFetchedPlaybackContext(sourceContext, item) {
@@ -818,7 +834,10 @@ app.post("/playlist/history", async (req, res) => {
     const { profile, target } = req.body ?? {};
     if (!profile || !target) return res.status(400).json({ error: "A profile and series video are required" });
     const history = await readPlaylistHistory(profile, target);
-    return res.json({ watchedVideoIds: history?.watchedVideoIds ?? null });
+    return res.json({
+        watchedVideoIds: history?.watchedVideoIds ?? null,
+        ...(!/^tt\d+$/.test(target.libraryItemId) && history?.videoIds ? { catalogVideoIds: history.videoIds } : {}),
+    });
 });
 
 function revokeStremioAuth(sessionId) {
@@ -1136,10 +1155,9 @@ function getSessionContexts(rawContext, items) {
             if ((itemSeason !== null && itemSeason !== season) || (itemEpisode && itemEpisode !== episode)) return {};
             entries[hash] = context;
         } else if (type === "series" && item.streamId && itemSeason !== null && itemEpisode) {
-            const itemVideoId =
-                seriesId.startsWith("kitsu:") && !imdbId
-                    ? `${seriesId}:${itemEpisode}`
-                    : `${imdbId || seriesId}:${itemSeason}:${itemEpisode}`;
+            const root = imdbId || seriesId;
+            const itemVideoId = item.videoId ?? getSeriesEpisodeVideoId(root, itemSeason, itemEpisode);
+            if (!matchesSeriesPosition(itemVideoId, root, itemSeason, itemEpisode)) continue;
             entries[hash] = {
                 ...context,
                 season: itemSeason,
@@ -1465,11 +1483,8 @@ async function httpGetStreamPayload(url, { maxRetries = 2, delayMs = 1000, timeo
  * Fetch streams from a Stremio addon provider for a given episode.
  * Handles Kitsu IDs (kitsu:{id}:{episode}) and standard IMDb IDs.
  */
-async function fetchStreams(baseUrl, id, season, episode) {
-    const isKitsu = typeof id === "string" && id.startsWith("kitsu:");
-    const url = isKitsu
-        ? `${baseUrl}/stream/series/${id}:${episode}.json`
-        : `${baseUrl}/stream/series/${id}:${season}:${episode}.json`;
+async function fetchStreams(baseUrl, videoId) {
+    const url = `${baseUrl}/stream/series/${videoId}.json`;
 
     const result = await httpGetStreamPayload(url, { maxRetries: 2, delayMs: 1000, timeoutMs: 25000 });
     if (!result.completed) {
@@ -1564,6 +1579,7 @@ function readSeriesMetaEpisode(video, roots, now = Date.now()) {
 
     return {
         ...position,
+        videoId: video.id,
         title: readNonEmptyString(video.title),
         releaseStatus: readVideoReleaseStatus(video, now),
     };
@@ -1969,6 +1985,7 @@ async function collectNextEpisodes(
         };
     }
 
+    const streamId = imdbId ?? releaseMetaContext.seriesId;
     const releaseMetaCandidateIds = buildReleaseMetaCandidateIds(imdbId, releaseMetaContext);
     const verifiedAliases = getVerifiedReleaseAliases(releaseMetaContext, releaseMetaCandidateIds);
 
@@ -2003,19 +2020,22 @@ async function collectNextEpisodes(
     }
 
     // Try to discover episodes from provider metadata
-    let discoveredEpisodes = [];
-    for (const p of enabledProviders) {
-        const { episodes, candidateId } = await fetchSeriesMetaForCandidates(
-            p,
-            releaseMetaCandidateIds,
-            verifiedAliases,
-        );
-        if (episodes.length > 0) {
-            discoveredEpisodes = episodes;
-            console.log(
-                `[MPV Bridge] Discovered ${episodes.length} episodes from ${p.name || p.id} meta ${candidateId}`,
+    const nativeHistory = history && !/^tt\d+$/.test(releaseMetaContext.libraryItemId);
+    let discoveredEpisodes = nativeHistory ? catalogEpisodes(history.videoIds, streamId) : [];
+    if (!discoveredEpisodes.length) {
+        for (const p of enabledProviders) {
+            const { episodes, candidateId } = await fetchSeriesMetaForCandidates(
+                p,
+                releaseMetaCandidateIds,
+                verifiedAliases,
             );
-            break;
+            if (episodes.length > 0) {
+                discoveredEpisodes = episodes;
+                console.log(
+                    `[MPV Bridge] Discovered ${episodes.length} episodes from ${p.name || p.id} meta ${candidateId}`,
+                );
+                break;
+            }
         }
     }
 
@@ -2037,9 +2057,15 @@ async function collectNextEpisodes(
             });
         }
     }
+    const episodesWithIds = discoveredEpisodes.map((ep) => ({
+        ...ep,
+        videoId: matchesSeriesPosition(ep.videoId, streamId, ep.season, ep.episode)
+            ? ep.videoId
+            : getSeriesEpisodeVideoId(streamId, ep.season, ep.episode),
+    }));
     const nextEpisodes = selectFollowingEpisodes(
-        discoveredEpisodes,
-        { season, episode, streamId: imdbId },
+        episodesWithIds,
+        { season, episode, streamId },
         extraEpisodes,
         watched,
     );
@@ -2061,13 +2087,12 @@ async function collectNextEpisodes(
     const seenEpisodeKeys = new Set();
     for (const ep of nextEpisodes) {
         if (items.length >= extraEpisodes) break;
-        if (releaseMetaContext.sessionId && releaseMetaContext.libraryItemId !== imdbId) {
-            const candidateVideoId = `${imdbId}:${ep.season}:${ep.episode}`;
-            const catalog = releaseMetaContext.catalogVideoIds;
-            if (Array.isArray(catalog) ? !catalog.includes(candidateVideoId) : ep.season !== season) continue;
+        if (releaseMetaContext.sessionId && releaseMetaContext.libraryItemId !== streamId) {
+            const catalog = history?.videoIds ?? releaseMetaContext.catalogVideoIds;
+            if (Array.isArray(catalog) ? !catalog.includes(ep.videoId) : ep.season !== season) continue;
         }
         const epKey = `S${String(ep.season).padStart(2, "0")}E${String(ep.episode).padStart(2, "0")}`;
-        const episodeKey = buildAutoFetchEpisodeKey(imdbId, name, ep.season, ep.episode);
+        const episodeKey = buildAutoFetchEpisodeKey(streamId, name, ep.season, ep.episode);
         const dedupeKey = releaseMetaContext.sessionId ? `${releaseMetaContext.sessionId}:${episodeKey}` : episodeKey;
         // Skip targets we've already handled in this run.
         if (seenEpisodeKeys.has(epKey)) {
@@ -2125,7 +2150,7 @@ async function collectNextEpisodes(
         let failedProviderLookups = 0;
         for (const p of enabledProviders) {
             console.log(`[MPV Bridge] Auto-fetch: Trying ${p.name || p.id} for ${epKey}...`);
-            const streams = await fetchStreams(p.url, imdbId, ep.season, ep.episode);
+            const streams = await fetchStreams(p.url, ep.videoId);
             if (streams === null) {
                 failedProviderLookups++;
                 console.log(
@@ -2163,6 +2188,7 @@ async function collectNextEpisodes(
                         `${readNonEmptyString(name) || ""} ${epKey}${ep.title ? ` - ${ep.title}` : ""}`.trim(),
                     season: ep.season,
                     episode: ep.episode,
+                    videoId: ep.videoId,
                     dedupeKey,
                 });
                 seenEpisodeKeys.add(epKey);
@@ -2209,7 +2235,7 @@ app.post("/auto-fetch", async (req, res) => {
     }
 
     // Validate required fields
-    const requiredFields = ["imdbId", "name", "season", "episode", "type"];
+    const requiredFields = ["name", "season", "episode", "type"];
     for (const field of requiredFields) {
         if (!(field in body) || body[field] === undefined || body[field] === null) {
             return res.status(400).json({ error: `Missing required field: ${field}` });
@@ -2217,7 +2243,7 @@ app.post("/auto-fetch", async (req, res) => {
     }
 
     // Validate types
-    if (typeof body.imdbId !== "string" || !/^tt\d+$/.test(body.imdbId)) {
+    if (body.imdbId !== null && (typeof body.imdbId !== "string" || !/^tt\d+$/.test(body.imdbId))) {
         return res.status(400).json({ error: "imdbId must be an IMDb ID" });
     }
     if (typeof body.name !== "string") {
@@ -2279,6 +2305,15 @@ app.post("/auto-fetch", async (req, res) => {
     ) {
         binding = { sessionId: null, pid: body.mpvPid, pathHash: body.pathHash };
     }
+    if (
+        imdbId === null &&
+        (!session ||
+            !entry?.seriesId ||
+            getSeriesVideoRoot(entry.videoId) !== entry.seriesId ||
+            entry.seriesId !== entry.libraryItemId)
+    ) {
+        return res.status(400).json({ error: "Native series AutoFetch requires a verified playback session" });
+    }
     const name = entry?.nameSource === "metadata-by-id" ? (entry.name ?? body.name) : body.name;
     const sourceStremioContext = {
         ...entry,
@@ -2311,8 +2346,13 @@ app.post("/auto-fetch", async (req, res) => {
             const auth = getPlaylistHistoryAuth(active);
             return !!auth && auth.generation === historyAuth?.generation;
         };
-        const observed = historyAuth ? await readPlaylistHistory(historyAuth, sourceStremioContext) : null;
-        if (observed && historyIsCurrent()) {
+        const observed = historyAuth
+            ? await readPlaylistHistory(historyAuth, sourceStremioContext, historyIsCurrent)
+            : null;
+        if (historyAuth && !historyIsCurrent()) {
+            return res.status(503).json({ success: false, error: "Playback profile changed; retry AutoFetch" });
+        }
+        if (observed) {
             history = observed;
             binding.historyIsCurrent = historyIsCurrent;
         } else {

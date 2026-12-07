@@ -295,6 +295,144 @@ it.each([
     }
 });
 
+it.each([
+    {
+        libraryItemId: "mal:61469",
+        imdbId: "tt2359704",
+        catalog: ["tt2359704:6:9", "tt2359704:6:10", "tt2359704:06:11"],
+        expected: 11,
+    },
+    {
+        libraryItemId: "kitsu:123",
+        imdbId: null,
+        catalog: ["kitsu:123:9", "kitsu:123:10", "kitsu:123:1:11"],
+        expected: 11,
+    },
+    {
+        libraryItemId: "kitsu:123",
+        imdbId: null,
+        catalog: ["kitsu:123:9", "kitsu:123:10", "kitsu:123:1:11"],
+        expected: 10,
+        conflict: true,
+    },
+])("uses bound addon history for AutoFetch on $libraryItemId, then appends $expected", async ({
+    libraryItemId,
+    imdbId,
+    catalog,
+    expected,
+    conflict,
+}) => {
+    const file = path.join(dir, ".stremio-mpv-config.json");
+    const tokens = path.join(dir, ".stremio_tokens.json");
+    const original = fs.readFileSync(file, "utf8");
+    const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+    const season = imdbId ? 6 : 1;
+    const selected = {
+        type: "series",
+        libraryItemId,
+        seriesId: libraryItemId,
+        imdbId,
+        season,
+        episode: 9,
+        videoId: catalog[0],
+        name: "Anime fixture",
+        mappingVerified: Boolean(imdbId),
+    };
+    const sessionId = "addon-playlist-session";
+    playingPath = "https://video.test/anime-9";
+    const pathHash = hash(playingPath);
+    fs.writeFileSync(
+        file,
+        JSON.stringify({
+            ...JSON.parse(original),
+            stremioPlayback: {
+                version: 1,
+                status: "active",
+                pid: 123,
+                sessionId,
+                entries: { [pathHash]: selected },
+                catalogVideoIds: catalog,
+                playlistHistoryMode: "unwatched",
+                profileScope: hash("profile-a"),
+                accountId: hash("key-a"),
+                authGeneration: "generation-a",
+            },
+        }),
+    );
+    fs.writeFileSync(
+        tokens,
+        JSON.stringify({ sessionId, profileId: "profile-a", authKey: "key-a", generation: "generation-a" }),
+    );
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/getUser")) return Response.json({ result: { _id: "profile-a" } });
+        if (url.endsWith("/datastoreGet"))
+            return Response.json({
+                result: [
+                    {
+                        _id: libraryItemId,
+                        type: "series",
+                        state: {
+                            watched: encodeWatched({
+                                anchorVideoId: catalog[1],
+                                anchorLength: 2,
+                                watchedEpisodes: [false, true],
+                            }),
+                        },
+                    },
+                ],
+            });
+        if (url.endsWith("/addonCollectionGet"))
+            return Response.json({
+                result: {
+                    addons: [
+                        {
+                            transportUrl: "https://installed.addon.test/manifest.json",
+                            manifest: { types: ["series"], resources: ["meta"], idPrefixes: [libraryItemId] },
+                        },
+                    ],
+                },
+            });
+        if (url.startsWith("https://installed.addon.test/")) {
+            return Response.json({
+                meta: {
+                    id: conflict ? "kitsu:999" : libraryItemId,
+                    type: "series",
+                    videos: catalog.map((id, index) => ({ id, season, episode: index + 9 })).reverse(),
+                },
+            });
+        }
+        if (url.includes("/meta/")) return Response.json({});
+        const id = url.split("/").at(-1)?.slice(0, -5) ?? "";
+        requests.push(id);
+        const episode = Number(id.split(":").at(-1));
+        return Response.json({
+            streams: [
+                {
+                    url: `https://video.test/anime-${episode}`,
+                    title: `Anime.fixture.S0${season}E${episode}.1080p`,
+                },
+            ],
+        });
+    });
+    try {
+        const response = await realFetch(`${baseUrl}/auto-fetch`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ...selected, sessionId, pathHash, extraEpisodes: 1 }),
+        });
+        expect(await response.json()).toMatchObject({ success: true, added: 1 });
+        expect(queuedPlaylists[0]?.content).toContain(`https://video.test/anime-${expected}`);
+        expect(requests).toEqual([catalog[expected - 9]]);
+        const state = JSON.parse(fs.readFileSync(file, "utf8")).stremioPlayback;
+        expect(state.entries[hash(`https://video.test/anime-${expected}`)].videoId).toBe(catalog[expected - 9]);
+    } finally {
+        fs.writeFileSync(file, original);
+        fs.rmSync(tokens);
+    }
+});
+
 it("reads the same series separately for each profile before playback", async () => {
     const ids = ["tt0436992:4:9", "tt0436992:4:10", "tt0436992:4:11"];
     const storeReads: string[] = [];
@@ -358,7 +496,7 @@ it.each([
                 libraryItemId: "mal:61469",
                 seriesId: "mal:61469",
                 imdbId: "tt2359704",
-                videoId: "tt2359704:6:11",
+                videoId: "tt2359704:06:11",
                 name: "Creed",
                 type: "series",
                 season: 6,
