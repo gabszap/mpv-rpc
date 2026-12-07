@@ -18,7 +18,7 @@ it("reads the latest saved Stremio choices for each opening", async () => {
         stored.set("autofetch", false);
 
         expect(first).toEqual({
-            stremioSettings: { resume: "ask", libraryCreation: "off", flushOnExit: false },
+            stremioSettings: { resume: "ask", libraryCreation: "off" },
             playlistHistoryMode: "unwatched",
         });
         expect(readAutoFetchMode()).toBe("off");

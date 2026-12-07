@@ -103,7 +103,6 @@ it("keeps each initial episode bound to the MPV process when settings are saved"
     expect(stremioPlayback.stremioSettings).toEqual({
         resume: "ask",
         libraryCreation: "continue-watching",
-        flushOnExit: false,
     });
     expect(stremioPlayback.entries[stremioPlayback.selectedPathHash]).toMatchObject({ videoId: "tt2359704:6:11" });
     expect(Object.values(stremioPlayback.entries)).toMatchObject([

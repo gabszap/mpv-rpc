@@ -337,7 +337,7 @@ Set `STREMIO_HISTORY=true` with `STREMIO_SYNC=true` to reconcile the active prof
 
 Stremio Sync verifies that the key from the active Stremio Web profile belongs to the profile that opened the item. After updating the bridge and userscript, reopen the item to bind the profile. A monitored browser tab revokes its playback authorization when the profile changes or signs out. Local playback and AutoFetch can continue while library sync is unavailable.
 
-**MPV Bridge Settings → Advanced → Sync progress on exit** controls the final update when MPV or the RPC closes, independently of periodic sync. On a normal exit or an OS shutdown signal, the RPC gives the Stremio queue up to four seconds to finish. If the network stalls, it cancels the active request and reports that the last update could not be confirmed.
+When `STREMIO_SYNC=true`, closing MPV or the RPC normally attempts a final update with the last valid playback position. The RPC gives the Stremio queue up to four seconds to finish when the RPC exits normally or receives a shutdown signal. If the network stalls, it cancels the active request and reports that the last update could not be confirmed.
 
 For a title or episode mismatch, open `http://127.0.0.1:9632/diagnostics` while the item is open in MPV. The report gives the bridge and userscript versions, playback protocol, selected item IDs, authorization state, title source and an ID for matching the logs. The RPC prints its own version on startup. With `DEBUG=true`, `.anime_cache/stremio_sync_log.txt` reports the verified identity and title source with the same diagnostic ID. Use the installed Stremio Web version from its About screen when reporting compatibility issues.
 
@@ -716,7 +716,7 @@ Defina `STREMIO_HISTORY=true` junto com `STREMIO_SYNC=true` para conciliar o his
 
 O Stremio Sync verifica se a chave do perfil ativo do Stremio Web corresponde ao perfil que abriu o item. Depois de atualizar o bridge e o userscript, abra o item novamente para vincular o perfil. A aba monitorada revoga a autorização da reprodução ao detectar troca de perfil ou logout. A reprodução local e o AutoFetch continuam disponíveis quando a sincronização da biblioteca estiver suspensa.
 
-**MPV Bridge Settings → Advanced → Sync progress on exit** controla a última atualização ao fechar o MPV ou o RPC, independentemente das gravações periódicas. No encerramento normal ou por sinal do sistema, o RPC dá até quatro segundos para a fila do Stremio terminar. Se a rede travar, o RPC cancela a requisição ativa e informa que a última gravação ficou sem confirmação.
+Com `STREMIO_SYNC=true`, fechar normalmente o MPV ou o RPC tenta salvar a última posição válida. Quando o próprio RPC encerra normalmente ou recebe um sinal do sistema, ele dá até quatro segundos para a fila do Stremio terminar. Se a rede travar, o RPC cancela a requisição ativa e informa que a última gravação ficou sem confirmação.
 
 Se o título ou episódio divergir, abra `http://127.0.0.1:9632/diagnostics` enquanto o item estiver no MPV. O relatório mostra as versões do bridge e do userscript, o protocolo, os IDs do item selecionado, o estado da autorização, a origem do título e um ID para cruzar os logs. O RPC exibe a própria versão ao iniciar. Com `DEBUG=true`, `.anime_cache/stremio_sync_log.txt` registra a identidade verificada e a origem do título com o mesmo ID de diagnóstico. Use a versão da tela Sobre do Stremio Web ao reportar incompatibilidades.
 

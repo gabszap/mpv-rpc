@@ -6,7 +6,6 @@ export function diagnosticVersion(value: unknown): string | undefined;
 export type StremioPlaybackSettings = {
     resume?: "never" | "ask" | "always";
     libraryCreation?: "off" | "continue-watching" | "add-to-library";
-    flushOnExit?: boolean;
 };
 
 export function sanitizeStremioSettings(value: unknown): StremioPlaybackSettings;

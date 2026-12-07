@@ -387,12 +387,8 @@ export function updateStremioPlayback(data: MpvData): void {
         flushes.length = 0;
         workerAbort?.abort();
         if (rejectedKey !== snapshot.authKey) rejectedKey = null;
-    } else if (previous && previous.key !== key) {
-        const previousContext = previous.snapshot.context;
-        const previousSettings = getStremioPlaybackSettings(previousContext);
-        const sameOpening =
-            previous.snapshot.data.mpvPid === data.mpvPid && previousContext?.sessionId === context?.sessionId;
-        if (previousSettings.enabled && (sameOpening || previousSettings.flushOnExit)) enqueueFlush(previous);
+    } else if (enabled && previous && previous.key !== key) {
+        enqueueFlush(previous);
     }
     if (!enabled) {
         cancelResume();
@@ -429,10 +425,7 @@ export function updateStremioPlayback(data: MpvData): void {
 export function stopStremioPlayback(): void {
     cancelResume();
     restartIntent = undefined;
-    if (current) {
-        const { enabled, flushOnExit } = getStremioPlaybackSettings(current.snapshot.context);
-        if (enabled && flushOnExit) enqueueFlush(current);
-    }
+    if (current && config.stremio.enabled) enqueueFlush(current);
     current = null;
     periodic = null;
     drain();

@@ -168,11 +168,10 @@
     "stremio-mpv-bridge/shared/stremio-protocol.js"(exports, module) {
       var STREMIO_PLAYBACK_PROTOCOL2 = 1;
       function sanitizeStremioSettings3(value) {
-        const { resume, libraryCreation, flushOnExit } = value ?? {};
+        const { resume, libraryCreation } = value ?? {};
         return {
           ...resume === "never" || resume === "ask" || resume === "always" ? { resume } : {},
-          ...libraryCreation === "off" || libraryCreation === "continue-watching" || libraryCreation === "add-to-library" ? { libraryCreation } : {},
-          ...typeof flushOnExit === "boolean" ? { flushOnExit } : {}
+          ...libraryCreation === "off" || libraryCreation === "continue-watching" || libraryCreation === "add-to-library" ? { libraryCreation } : {}
         };
       }
       function diagnosticVersion2(value) {
@@ -2264,6 +2263,9 @@
             .mpv-option-group { margin-inline: 0; padding: 0; border: 0; min-width: 0; }
             .mpv-option-group legend { padding: 0; }
             .mpv-option-pills { display: flex; flex-wrap: wrap; gap: 8px; }
+            .mpv-option-help { padding: 0; margin-bottom: 0; list-style: none; opacity: 1; color: #b8b8c2; }
+            .mpv-option-help li + li { margin-top: 4px; }
+            .mpv-option-help strong { font-weight: 600; color: #eee; }
             @keyframes tabFade {
                 from { opacity: 0; transform: translateY(8px); }
                 to { opacity: 1; transform: translateY(0); }
@@ -2302,9 +2304,6 @@
                 background: rgba(255, 255, 255, 0.03); padding: 12px; border-radius: 10px;
                 border: 1px solid rgba(255, 255, 255, 0.05);
             }
-            .mpv-toggle-row { justify-content: space-between; color: #ccc; font-size: 13px; cursor: pointer; }
-            .mpv-toggle-row:hover { background: rgba(255, 255, 255, 0.05); }
-            #stremio-mpv-modal .mpv-toggle-row input,
             #stremio-mpv-modal .mpv-option-pills input {
                 position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; margin: 0; cursor: pointer;
             }
@@ -2330,9 +2329,7 @@
                 flex-shrink: 0;
             }
             .mpv-toggle-track:focus-visible { box-shadow: 0 0 0 2px rgba(139, 92, 246, 0.5); }
-            .mpv-toggle-track[data-enabled="true"],
-            .mpv-toggle-row .mpv-toggle-track:has(input:checked) { background: #8b5cf6; }
-            .mpv-toggle-row:has(input:focus-visible),
+            .mpv-toggle-track[data-enabled="true"] { background: #8b5cf6; }
             .mpv-option-pills .mpv-pill-btn:has(input:focus-visible) { outline: 2px solid #a78bfa; outline-offset: 2px; }
             .mpv-toggle-thumb {
                 width: 16px; height: 16px;
@@ -2342,9 +2339,7 @@
                 transition: transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1);
                 box-shadow: 0 1px 3px rgba(0,0,0,0.3);
             }
-            .mpv-toggle-track[data-enabled="true"] .mpv-toggle-thumb,
-            .mpv-toggle-row input:checked + .mpv-toggle-thumb { transform: translateX(16px); }
-            .mpv-toggle-row .mpv-toggle-thumb { pointer-events: none; }
+            .mpv-toggle-track[data-enabled="true"] .mpv-toggle-thumb { transform: translateX(16px); }
             .mpv-btn-add { background: transparent; border: 1px dashed rgba(139, 92, 246, 0.5); color: #a78bfa; padding: 8px 16px; width: 100%; margin-bottom: 8px; position: relative; border-radius: 8px; font-weight: 600; cursor: pointer; transition: all 0.2s; }
             .mpv-btn-add:hover { border-color: #8b5cf6; background: rgba(139, 92, 246, 0.1); color: #fff; }
             .mpv-btn-remove { background: transparent; border: 1px solid rgba(239, 68, 68, 0.3); color: #ef4444; width: 28px; height: 28px; font-size: 14px; padding: 0; display: flex; align-items: center; justify-content: center; border-radius: 6px; cursor: pointer; transition: all 0.2s ease; }
@@ -2444,6 +2439,22 @@
                 background: rgba(139, 92, 246, 0.4);
                 color: #fff;
             }
+            .mpv-library-group { position: relative; }
+            .mpv-library-heading { display: flex; align-items: center; margin-bottom: 8px; gap: 4px; }
+            .mpv-library-heading .mpv-label { margin: 0; }
+            #stremio-mpv-modal .mpv-library-help-trigger {
+                width: 20px; height: 20px; padding: 0; margin: 0 0 0 4px;
+                border: 0; line-height: 20px;
+            }
+            .mpv-library-help-trigger:focus-visible { outline: 2px solid #a78bfa; outline-offset: 2px; }
+            .mpv-library-tooltip {
+                position: absolute; inset: calc(100% + 4px) 0 auto;
+                z-index: 1; visibility: hidden; padding: 12px; border-radius: 8px;
+                background: #232126; color: #eee; border: 1px solid rgba(139, 92, 246, 0.4);
+                font-size: 12px; line-height: 1.5;
+            }
+            .mpv-library-group:has(.mpv-library-help-trigger:is(:hover, :focus)) .mpv-library-tooltip,
+            .mpv-library-tooltip:hover { visibility: visible; }
         </style>
         <div class="mpv-modal-content">
             <div class="mpv-modal-header">
@@ -2533,7 +2544,10 @@
       ["sequential", "Next in order"],
       ["unwatched", "Next unwatched"]
     ])}
-                        <div class="mpv-help" id="mpv-auto-fetch-help">Fetch more episodes near the end of the queue. Next unwatched also uses the active profile’s history for the initial playlist. Requires <code>AUTO_FETCH</code> in the RPC <code>.env</code>.</div>
+                        <ul class="mpv-help mpv-option-help" id="mpv-auto-fetch-help">
+                            <li><strong>Next in order</strong> includes episodes you’ve already watched.</li>
+                            <li><strong>Next unwatched</strong> skips episodes marked as watched in your Stremio profile. If history is unavailable, episodes stay in order.</li>
+                        </ul>
                     </fieldset>
 
                     <fieldset class="mpv-form-group mpv-option-group" aria-describedby="mpv-resume-help">
@@ -2578,24 +2592,22 @@
                 </div>
 
                 <div class="mpv-tab-panel" data-tab-panel="advanced" role="tabpanel">
-                    <div class="mpv-form-group">
-                        <label class="mpv-label" for="mpv-stremio-library">Library Management</label>
+                    <div class="mpv-form-group mpv-library-group">
+                        <div class="mpv-library-heading">
+                            <label class="mpv-label" for="mpv-stremio-library">Library Management</label>
+                            <button type="button" class="mpv-tooltip-help mpv-library-help-trigger" aria-label="About Library Management" aria-describedby="mpv-library-tooltip">?</button>
+                        </div>
                         <select id="mpv-stremio-library" class="mpv-input" aria-describedby="mpv-library-help">
                             <option value="off" ${stremio.libraryCreation === "off" ? "selected" : ""}>Do not create</option>
                             <option value="continue-watching" ${stremio.libraryCreation === "continue-watching" ? "selected" : ""}>Create in Continue Watching</option>
                             <option value="add-to-library" ${stremio.libraryCreation === "add-to-library" ? "selected" : ""}>Add to library</option>
                         </select>
                         <div class="mpv-help" id="mpv-library-help">For verified IMDb titles missing from your library when Stremio sync is enabled.</div>
-                    </div>
-                    <div class="mpv-form-group">
-                        <label class="mpv-checkbox-group mpv-toggle-row">
-                            <span>Sync progress on exit</span>
-                            <span class="mpv-toggle-track">
-                                <input type="checkbox" role="switch" id="mpv-stremio-flush" ${stremio.flushOnExit !== false ? "checked" : ""}>
-                                <span class="mpv-toggle-thumb" aria-hidden="true"></span>
-                            </span>
-                        </label>
-                        <div class="mpv-help">Controls the final Stremio update on exit. Periodic updates continue while sync is enabled.</div>
+                        <div class="mpv-library-tooltip" id="mpv-library-tooltip" role="tooltip">
+                            <strong>Do not create</strong> only updates existing entries.
+                            <strong>Create in Continue Watching</strong> saves progress without adding the title to your library.
+                            <strong>Add to library</strong> also saves the title to your library.
+                        </div>
                     </div>
                     <div class="mpv-form-group">
                         <label class="mpv-label">Debug Mode</label>
@@ -3354,8 +3366,7 @@
       "stremioSettings",
       (0, import_stremio_protocol3.sanitizeStremioSettings)({
         resume: modal.querySelector('input[name="mpv-stremio-resume"]:checked')?.value,
-        libraryCreation: modal.querySelector("#mpv-stremio-library")?.value,
-        flushOnExit: modal.querySelector("#mpv-stremio-flush")?.checked
+        libraryCreation: modal.querySelector("#mpv-stremio-library")?.value
       })
     );
     settings.mpvShortcut = (shortcutInput.value || "v").toLowerCase();

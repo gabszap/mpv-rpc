@@ -1,13 +1,12 @@
 const STREMIO_PLAYBACK_PROTOCOL = 1;
 
 function sanitizeStremioSettings(value) {
-    const { resume, libraryCreation, flushOnExit } = value ?? {};
+    const { resume, libraryCreation } = value ?? {};
     return {
         ...(resume === "never" || resume === "ask" || resume === "always" ? { resume } : {}),
         ...(libraryCreation === "off" || libraryCreation === "continue-watching" || libraryCreation === "add-to-library"
             ? { libraryCreation }
             : {}),
-        ...(typeof flushOnExit === "boolean" ? { flushOnExit } : {}),
     };
 }
 
