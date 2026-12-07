@@ -103,8 +103,16 @@ export async function handleMPVClick(e) {
             return;
         }
 
-        await sendToMPV(playlist, content, isCurrent);
+        const profileBound = await sendToMPV(playlist, content, isCurrent);
+        if (!isCurrent()) return;
         showToast(`Opening ${playlist.length} item(s) in MPV`, "success");
+        if (profileBound && content.stremioSettings.resume === "ask") {
+            showToast(
+                "Resume from Stremio: if a saved position is available, choose in the MPV-RPC terminal within 30 seconds.",
+                "info",
+                10000,
+            );
+        }
         showNowPlayingWidget(playlist[0].title || content.name || "Unknown Video");
     } catch (error) {
         if (!isCurrent()) return;

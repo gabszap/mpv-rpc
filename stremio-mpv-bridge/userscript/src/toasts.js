@@ -35,7 +35,7 @@ function getToastContainer() {
     return container;
 }
 
-export function showToast(message, type = "info") {
+export function showToast(message, type = "info", duration = TOAST_DURATION) {
     const container = getToastContainer();
     const color = type === "error" ? "#ef4444" : type === "success" ? "#22c55e" : "#3b82f6";
 
@@ -88,7 +88,7 @@ export function showToast(message, type = "info") {
     container.prepend(toast);
 
     // Auto-dismiss
-    const timer = setTimeout(() => dismissToast(toast), TOAST_DURATION);
+    const timer = setTimeout(() => dismissToast(toast), duration);
     toast._dismissTimer = timer;
 }
 

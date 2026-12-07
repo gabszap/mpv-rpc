@@ -1039,13 +1039,16 @@
             );
             return;
           }
+          let profileBound = false;
           try {
-            const diagnosticId = (0, import_stremio_protocol2.diagnosticSessionId)(JSON.parse(r.responseText)?.diagnosticId);
+            const response = JSON.parse(r.responseText);
+            const diagnosticId = (0, import_stremio_protocol2.diagnosticSessionId)(response?.diagnosticId);
             if (diagnosticId) log("[Bridge] Playback diagnostic ID", diagnosticId);
+            profileBound = response?.profileBound === true;
           } catch {
           }
           void revokeChangedStremioProfile();
-          resolve();
+          resolve(profileBound);
         },
         onerror: () => reject(new Error("Connection failed"))
       });
@@ -1081,7 +1084,7 @@
     }
     return container;
   }
-  function showToast(message, type = "info") {
+  function showToast(message, type = "info", duration = TOAST_DURATION) {
     const container = getToastContainer();
     const color = type === "error" ? "#ef4444" : type === "success" ? "#22c55e" : "#3b82f6";
     const toasts = container.querySelectorAll(".stremio-mpv-toast");
@@ -1123,7 +1126,7 @@
       document.head.appendChild(style);
     }
     container.prepend(toast);
-    const timer = setTimeout(() => dismissToast(toast), TOAST_DURATION);
+    const timer = setTimeout(() => dismissToast(toast), duration);
     toast._dismissTimer = timer;
   }
   function dismissToast(toast) {
@@ -1504,8 +1507,16 @@
         showToast("No streams found", "error");
         return;
       }
-      await sendToMPV(playlist, content, isCurrent);
+      const profileBound = await sendToMPV(playlist, content, isCurrent);
+      if (!isCurrent()) return;
       showToast(`Opening ${playlist.length} item(s) in MPV`, "success");
+      if (profileBound && content.stremioSettings.resume === "ask") {
+        showToast(
+          "Resume from Stremio: if a saved position is available, choose in the MPV-RPC terminal within 30 seconds.",
+          "info",
+          1e4
+        );
+      }
       showNowPlayingWidget(playlist[0].title || content.name || "Unknown Video");
     } catch (error) {
       if (!isCurrent()) return;

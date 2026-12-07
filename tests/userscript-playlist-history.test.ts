@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { handleMPVClick } from "../stremio-mpv-bridge/userscript/src/playback.js";
+import { showToast } from "../stremio-mpv-bridge/userscript/src/toasts.js";
 
 const bridge = vi.hoisted(() => ({
     checkServer: vi.fn(async () => true),
     readPlaylistHistory: vi.fn(),
-    sendToMPV: vi.fn(async (_playlist: Array<{ episode: number }>) => undefined),
+    sendToMPV: vi.fn(async (_playlist: Array<{ episode: number }>) => false),
 }));
+const openingPreferences = vi.hoisted(() => ({ resume: "never" }));
 
 vi.mock("../stremio-mpv-bridge/userscript/src/bridge-api.js", () => bridge);
 vi.mock("../stremio-mpv-bridge/userscript/src/config-modal.js", () => ({ createConfigModal: vi.fn() }));
@@ -16,7 +18,7 @@ vi.mock("../stremio-mpv-bridge/userscript/src/toasts.js", () => ({
 }));
 vi.mock("../stremio-mpv-bridge/userscript/src/logging.js", () => ({ log: vi.fn() }));
 vi.mock("../stremio-mpv-bridge/userscript/src/settings.js", () => ({
-    readStremioPreferences: () => ({ playlistHistoryMode: "unwatched", stremioSettings: {} }),
+    readStremioPreferences: () => ({ playlistHistoryMode: "unwatched", stremioSettings: { ...openingPreferences } }),
     settings: {
         providers: [{ enabled: true, url: "https://addon.test" }],
         extraEpisodes: 2,
@@ -30,6 +32,7 @@ const event = { preventDefault() {}, stopPropagation() {} };
 const episodes = [9, 10, 11, 12, 13];
 
 afterEach(() => {
+    openingPreferences.resume = "never";
     vi.clearAllMocks();
     vi.unstubAllGlobals();
 });
@@ -40,12 +43,20 @@ describe("userscript history playlist", () => {
         { watched: null, expected: [9, 10, 11] },
         { watched: ["tt0436992:4:10"], missing: 11, expected: [9, 12, 13] },
         { watched: ["tt0436992:4:10"], switchProfile: true, expected: null },
-    ])("opens the chosen episode first and fills the queue using $watched", async ({
+        { watched: null, resume: "ask", profileBound: true, hint: true, expected: [9, 10, 11] },
+        { watched: null, resume: "ask", profileBound: false, expected: [9, 10, 11] },
+        { watched: null, resume: "always", profileBound: true, expected: [9, 10, 11] },
+    ])("opens the chosen episode first and fills the queue using $watched (resume=$resume)", async ({
         watched,
         expected,
         missing,
         switchProfile,
+        resume,
+        profileBound,
+        hint,
     }) => {
+        openingPreferences.resume = resume ?? "never";
+        bridge.sendToMPV.mockResolvedValue(profileBound ?? false);
         vi.stubGlobal("window", {
             location: { hash: "#/detail/series/tt0436992/tt0436992:4:9" },
             addEventListener() {},
@@ -91,6 +102,8 @@ describe("userscript history playlist", () => {
         }
         expect(bridge.sendToMPV).toHaveBeenCalledOnce();
         expect(bridge.sendToMPV.mock.calls[0][0].map((item: { episode: number }) => item.episode)).toEqual(expected);
+        const notified = vi.mocked(showToast).mock.calls.some(([text]) => text.includes("MPV-RPC terminal"));
+        expect(notified).toBe(hint ?? false);
     });
 
     it("uses the addon catalog's exact Kitsu ids when the stream addon offers no metadata", async () => {
