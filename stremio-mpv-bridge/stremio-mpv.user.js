@@ -778,7 +778,7 @@
   function getUserscriptVersion() {
     return (0, import_stremio_protocol.diagnosticVersion)(typeof GM_info === "undefined" ? void 0 : GM_info.script?.version);
   }
-  function postProfileStatus(route, data, timeout = 3e3) {
+  function postBridgeJson(route, data, timeout = 3e3) {
     return new Promise((resolve, reject) => {
       GM_xmlhttpRequest({
         method: "POST",
@@ -788,21 +788,26 @@
         timeout,
         onload: (response) => {
           try {
-            if (response.status !== 200) throw new Error("Profile check failed");
+            if (response.status !== 200) throw new Error("Bridge request failed");
             resolve(JSON.parse(response.responseText));
           } catch (error) {
             reject(error);
           }
         },
-        onerror: () => reject(new Error("Profile check connection failed")),
-        ontimeout: () => reject(new Error("Profile check timed out"))
+        onerror: () => reject(new Error("Bridge connection failed")),
+        ontimeout: () => reject(new Error("Bridge request timed out"))
       });
     });
+  }
+  async function clearLegacyPlaybackContext() {
+    const { cleared } = await postBridgeJson("/playback/clear-legacy-context", { clearLegacyContext: true });
+    if (!Array.isArray(cleared)) throw new Error("Invalid bridge cleanup response");
+    return cleared.length > 0;
   }
   async function readPlaylistHistory(profile, { libraryItemId, videoId }) {
     if (!profile || !libraryItemId || !videoId) return null;
     try {
-      const { watchedVideoIds, catalogVideoIds } = await postProfileStatus(
+      const { watchedVideoIds, catalogVideoIds } = await postBridgeJson(
         "/playlist/history",
         {
           profile,
@@ -823,10 +828,10 @@
       const monitorId = GM_getValue(PROFILE_MONITOR_KEY, null);
       if (!monitorId) return;
       const fingerprint = await fingerprintStremioProfile(readActiveStremioProfile());
-      const { sessionId } = await postProfileStatus("/playback/profile", { monitorId, fingerprint });
+      const { sessionId } = await postBridgeJson("/playback/profile", { monitorId, fingerprint });
       if (sessionId) {
         const currentFingerprint = await fingerprintStremioProfile(readActiveStremioProfile());
-        await postProfileStatus("/playback/revoke-auth", { sessionId, monitorId, fingerprint: currentFingerprint });
+        await postBridgeJson("/playback/revoke-auth", { sessionId, monitorId, fingerprint: currentFingerprint });
       }
     } catch {
       log("[Bridge] Could not check the playback profile");
@@ -2557,6 +2562,11 @@
                         </div>
                     </div>
 
+                    <div class="mpv-form-group">
+                        <button type="button" class="mpv-btn mpv-btn-cancel" id="mpv-clear-legacy-context">Clear legacy playback data</button>
+                        <div class="mpv-help" style="margin-top: 6px;">Use when an older bridge saved the wrong title. Reopen the episode to rebuild its playback data.</div>
+                    </div>
+
                     <div class="mpv-form-group" style="margin-top: 30px; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 20px;">
                         <label class="mpv-label" style="color: #ef4444;">Danger Zone</label>
                         <button class="mpv-btn" id="mpv-reset-defaults" style="background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.3); color: #ef4444; width: 100%; font-weight: 600; padding: 12px; transition: all 0.2s ease;">Reset to Defaults</button>
@@ -2811,6 +2821,18 @@
     modal.querySelector("#mpv-save").addEventListener("click", () => {
       saveConfig();
       closeModal();
+    });
+    const clearLegacyButton = modal.querySelector("#mpv-clear-legacy-context");
+    clearLegacyButton.addEventListener("click", async () => {
+      clearLegacyButton.disabled = true;
+      try {
+        if (await clearLegacyPlaybackContext()) showToast("Legacy playback data cleared", "success");
+        else showToast("No legacy playback data found", "info");
+      } catch {
+        showToast("Could not clear legacy playback data. Check the bridge.", "error");
+      } finally {
+        clearLegacyButton.disabled = false;
+      }
     });
     modal.querySelector("#mpv-reset-defaults")?.addEventListener("click", () => {
       showConfirmModal(

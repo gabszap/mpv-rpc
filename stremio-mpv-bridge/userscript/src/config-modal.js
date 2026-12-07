@@ -1,6 +1,6 @@
 // Configuration modal UI and saving its values.
 
-import { bridgeState, checkServer, postBridgeConfig } from "./bridge-api.js";
+import { bridgeState, checkServer, clearLegacyPlaybackContext, postBridgeConfig } from "./bridge-api.js";
 import { showConfirmModal } from "./confirm-modal.js";
 import { CONFIG } from "./constants.js";
 import { updateButtonInfo } from "./floating-ui.js";
@@ -509,6 +509,11 @@ export function createConfigModal() {
                         </div>
                     </div>
 
+                    <div class="mpv-form-group">
+                        <button type="button" class="mpv-btn mpv-btn-cancel" id="mpv-clear-legacy-context">Clear legacy playback data</button>
+                        <div class="mpv-help" style="margin-top: 6px;">Use when an older bridge saved the wrong title. Reopen the episode to rebuild its playback data.</div>
+                    </div>
+
                     <div class="mpv-form-group" style="margin-top: 30px; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 20px;">
                         <label class="mpv-label" style="color: #ef4444;">Danger Zone</label>
                         <button class="mpv-btn" id="mpv-reset-defaults" style="background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.3); color: #ef4444; width: 100%; font-weight: 600; padding: 12px; transition: all 0.2s ease;">Reset to Defaults</button>
@@ -812,6 +817,19 @@ export function createConfigModal() {
     modal.querySelector("#mpv-save").addEventListener("click", () => {
         saveConfig();
         closeModal();
+    });
+
+    const clearLegacyButton = modal.querySelector("#mpv-clear-legacy-context");
+    clearLegacyButton.addEventListener("click", async () => {
+        clearLegacyButton.disabled = true;
+        try {
+            if (await clearLegacyPlaybackContext()) showToast("Legacy playback data cleared", "success");
+            else showToast("No legacy playback data found", "info");
+        } catch {
+            showToast("Could not clear legacy playback data. Check the bridge.", "error");
+        } finally {
+            clearLegacyButton.disabled = false;
+        }
     });
 
     modal.querySelector("#mpv-reset-defaults")?.addEventListener("click", () => {

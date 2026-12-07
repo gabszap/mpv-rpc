@@ -84,12 +84,21 @@ app.use(
 );
 
 app.get("/health", (_req, res) => {
-    res.json({ status: "ok", mpvPath: MPV_PATH, playbackProtocol: STREMIO_PLAYBACK_PROTOCOL, bridgeVersion });
+    res.set("Cache-Control", "no-store").json({
+        status: "ok",
+        mpvPath: MPV_PATH,
+        playbackProtocol: STREMIO_PLAYBACK_PROTOCOL,
+        bridgeVersion,
+        legacyContextRevision,
+    });
 });
 
 const CONFIG_DIR = path.resolve(process.env.STREMIO_MPV_CONFIG_DIR || path.resolve(__dirname, "..", ".config"));
 const CONFIG_PATH = path.join(CONFIG_DIR, ".stremio-mpv-config.json");
 const STREMIO_TOKEN_PATH = path.join(CONFIG_DIR, ".stremio_tokens.json");
+const LEGACY_PLAYBACK_FIELDS = ["stremioMeta", "autoFetchedPlaybackContexts"];
+const LEGACY_CONTEXT_CLEARED = "Legacy playback data cleared; reopen the episode";
+let legacyContextRevision = crypto.randomUUID();
 
 // Bridge config schema version. Bumped whenever the on-disk shape changes.
 // Migration logic lives below in `migrateV1ToV2` (mirrored from
@@ -748,8 +757,8 @@ function readConfig() {
     }
 }
 
-function writeConfig(config) {
-    // CRITICAL: writeConfig must remain atomic (tmp + rename) to preserve
+function writeRawConfig(config) {
+    // CRITICAL: config writes must remain atomic (tmp + rename) to preserve
     // the existing config on failure. A non-atomic write could corrupt
     // .stremio-mpv-config.json on power loss, crash, or disk full, leaving
     // the bridge without a valid config and breaking all subsequent /play,
@@ -758,9 +767,43 @@ function writeConfig(config) {
     // suffix to avoid collisions with concurrent writers.
     ensureConfigDir();
     const tmpPath = `${CONFIG_PATH}.tmp.${crypto.randomBytes(8).toString("hex")}`;
-    const configToWrite = normalizeBridgeConfig(config);
-    fs.writeFileSync(tmpPath, JSON.stringify(configToWrite, null, 4), "utf-8");
-    fs.renameSync(tmpPath, CONFIG_PATH);
+    try {
+        fs.writeFileSync(tmpPath, JSON.stringify(config, null, 4), { encoding: "utf-8", mode: 0o600 });
+        fs.renameSync(tmpPath, CONFIG_PATH);
+    } catch (error) {
+        try {
+            fs.rmSync(tmpPath, { force: true });
+        } catch {
+            // Preserve the original error if the temporary file cannot be removed.
+        }
+        throw error;
+    }
+}
+
+function writeConfig(config) {
+    writeRawConfig(normalizeBridgeConfig(config));
+}
+
+function removeLegacyPlaybackFields(config) {
+    const removed = LEGACY_PLAYBACK_FIELDS.filter((field) => Object.hasOwn(config, field));
+    for (const field of removed) delete config[field];
+    return removed;
+}
+
+function clearLegacyPlaybackContext() {
+    let raw;
+    try {
+        raw = fs.readFileSync(CONFIG_PATH, "utf-8");
+    } catch (error) {
+        if (error.code === "ENOENT") return [];
+        throw error;
+    }
+    // This operation edits the stored object directly to preserve its schema and settings.
+    const config = JSON.parse(raw);
+    if (!isPlainObject(config)) throw new Error("Invalid bridge config");
+    const cleared = removeLegacyPlaybackFields(config);
+    if (cleared.length > 0) writeRawConfig(config);
+    return cleared;
 }
 
 function writeStremioTokens(tokenPayload) {
@@ -875,6 +918,20 @@ app.post("/playback/revoke-auth", (req, res) => {
         return res.json({ success: true });
     } catch {
         return res.status(500).json({ error: "Could not revoke playback authentication" });
+    }
+});
+
+app.post("/playback/clear-legacy-context", (req, res) => {
+    if (req.body?.clearLegacyContext !== true) {
+        return res.status(400).json({ error: "An explicit legacy playback cleanup request is required" });
+    }
+    try {
+        const cleared = clearLegacyPlaybackContext();
+        legacyContextRevision = crypto.randomUUID();
+        return res.json({ cleared });
+    } catch {
+        console.warn("[MPV Bridge] Could not clear legacy playback data");
+        return res.status(500).json({ error: "Could not clear legacy playback data" });
     }
 });
 
@@ -1268,8 +1325,7 @@ app.post("/play", (req, res) => {
         }
 
         const existing = readConfig();
-        delete existing.stremioMeta;
-        delete existing.autoFetchedPlaybackContexts;
+        removeLegacyPlaybackFields(existing);
         const entries = getSessionContexts(stremioContext, items);
         existing.stremioPlayback = {
             version: STREMIO_PLAYBACK_PROTOCOL,
@@ -1787,7 +1843,7 @@ async function getMpvPlaylist() {
  * Append a titled M3U entry via loadlist so the queued item has a display name immediately.
  * Returns true if successfully sent, false on failure.
  */
-async function appendToMpvPlaylist(url, title, binding) {
+async function appendToMpvPlaylist(url, title, binding, isCurrent) {
     const tmpPath = path.join(os.tmpdir(), `stremio-auto-fetch-${crypto.randomBytes(8).toString("hex")}.m3u`);
     try {
         fs.writeFileSync(tmpPath, buildMpvPlaylist([{ url, title }]));
@@ -1804,7 +1860,7 @@ async function appendToMpvPlaylist(url, title, binding) {
                 resolve(success);
             };
             const sendAppend = () => {
-                if (binding?.historyIsCurrent?.() === false) return finish(false);
+                if (!isCurrent()) return finish(false);
                 socket.write(
                     `${JSON.stringify({
                         command: ["loadlist", tmpPath, "append"],
@@ -2269,6 +2325,7 @@ app.post("/auto-fetch", async (req, res) => {
     }
 
     const savedConfig = readConfig();
+    const startingLegacyRevision = legacyContextRevision;
     if (savedConfig.autoFetch?.enabled === false) {
         console.log("[MPV Bridge] Auto-fetch disabled by config");
         return res.json({ success: true, added: 0, message: "Auto-fetch disabled by config" });
@@ -2277,6 +2334,10 @@ app.post("/auto-fetch", async (req, res) => {
     const config = mergeAutoFetchRequestConfig(savedConfig, body);
     const { imdbId, season, episode } = body;
     const session = savedConfig.stremioPlayback;
+    if (!session && body.legacyContextRevision !== undefined && body.legacyContextRevision !== startingLegacyRevision) {
+        return res.status(503).json({ success: false, error: LEGACY_CONTEXT_CLEARED });
+    }
+    const legacyContextWasCleared = () => !session && startingLegacyRevision !== legacyContextRevision;
     let binding = null;
     let entry = null;
     if (session || body.sessionId) {
@@ -2359,6 +2420,7 @@ app.post("/auto-fetch", async (req, res) => {
             console.log("[MPV Bridge] Profile history unavailable; using sequential AutoFetch");
         }
     }
+    const isCurrent = () => !legacyContextWasCleared() && binding?.historyIsCurrent?.() !== false;
     // Collect next episodes
     const autoFetchResult = await collectNextEpisodes(
         config,
@@ -2372,9 +2434,12 @@ app.post("/auto-fetch", async (req, res) => {
         history,
     );
     const nextItems = autoFetchResult.items;
-    if (binding?.historyIsCurrent?.() === false) {
+    if (!isCurrent()) {
         for (const item of nextItems) releaseAutoFetchEpisodeKey(item.dedupeKey);
-        return res.status(503).json({ success: false, error: "Playback profile changed; retry AutoFetch" });
+        return res.status(503).json({
+            success: false,
+            error: legacyContextWasCleared() ? LEGACY_CONTEXT_CLEARED : "Playback profile changed; retry AutoFetch",
+        });
     }
 
     if (nextItems.length === 0) {
@@ -2473,7 +2538,7 @@ app.post("/auto-fetch", async (req, res) => {
             releaseAutoFetchEpisodeKey(item.dedupeKey);
             continue;
         }
-        const success = await appendToMpvPlaylist(item.url, item.displayTitle, binding);
+        const success = await appendToMpvPlaylist(item.url, item.displayTitle, binding, isCurrent);
         if (success) {
             console.log(`[MPV Bridge] Auto-fetch: Appended S${item.season}E${item.episode}`);
             completeAutoFetchEpisodeKey(item.dedupeKey);
@@ -2508,7 +2573,7 @@ app.post("/auto-fetch", async (req, res) => {
 
     if (added > 0) {
         try {
-            if (!session && !readConfig().stremioPlayback)
+            if (!session && isCurrent() && !readConfig().stremioPlayback)
                 saveAutoFetchedPlaybackContexts(sourceStremioContext, appendedItems);
         } catch (contextErr) {
             console.error("[MPV Bridge] Failed to save auto-fetched playback context:", contextErr.message);
@@ -2519,6 +2584,9 @@ app.post("/auto-fetch", async (req, res) => {
         }
     }
 
+    if (legacyContextWasCleared()) {
+        return res.status(503).json({ success: false, added, error: LEGACY_CONTEXT_CLEARED });
+    }
     if (autoFetchResult.failedLookups > 0 || (binding && added < nextItems.length)) {
         return res.status(503).json({ success: false, added, error: "Auto-fetch incomplete or playback changed" });
     }

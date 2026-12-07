@@ -344,6 +344,8 @@ For a title or episode mismatch, open `http://127.0.0.1:9632/diagnostics` while 
 > [!IMPORTANT]
 > If you’re looking for playback tracking and integrations (Discord/metadata/MAL), that belongs in the MPV-RPC app, not in this bridge.
 
+To remove mismatched titles saved by an older bridge, start the bridge and select **MPV Bridge Settings → Advanced → Clear legacy playback data**. This clears old title and AutoFetch associations from the local config while preserving the active session, settings, credentials, and Stremio library progress. Reopen the affected episode to build fresh playback data.
+
 <a id="en-faq"></a>
 ### FAQ + limitations
 
@@ -720,6 +722,8 @@ Se o título ou episódio divergir, abra `http://127.0.0.1:9632/diagnostics` enq
 
 > [!IMPORTANT]
 > Se você busca acompanhamento da reprodução e integrações (Discord/metadados/MAL), isso deve ficar no app MPV-RPC, não neste bridge.
+
+Para limpar títulos incorretos gravados por versões antigas, inicie o bridge e abra **MPV Bridge Settings → Advanced → Clear legacy playback data**. A ação remove as associações antigas de títulos e do AutoFetch da configuração local, preservando a sessão ativa, as configurações, as credenciais e o histórico no Stremio. Abra o episódio afetado novamente para recriar os dados de reprodução.
 
 <a id="pt-faq"></a>
 ### FAQ + limitações

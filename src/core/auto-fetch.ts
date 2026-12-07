@@ -151,6 +151,17 @@ export async function checkAndTriggerAutoFetch(data: MpvData): Promise<void> {
 
         const health = await fetch("http://localhost:9632/health", { signal: AbortSignal.timeout(3000) });
         if (!health.ok || activePlaybackKey !== playbackKey) return;
+        let legacyContextRevision: string | undefined;
+        if (!meta.sessionId) {
+            const report = (await health.json().catch(() => null)) as { legacyContextRevision?: unknown } | null;
+            if (
+                activePlaybackKey !== playbackKey ||
+                JSON.stringify(readStremioPlaybackContext(data)) !== JSON.stringify(context)
+            ) {
+                return;
+            }
+            if (typeof report?.legacyContextRevision === "string") legacyContextRevision = report.legacyContextRevision;
+        }
         const pathHash = meta.pathHash ?? (data.path && createHash("sha256").update(data.path.trim()).digest("hex"));
 
         const requestBody = {
@@ -164,6 +175,7 @@ export async function checkAndTriggerAutoFetch(data: MpvData): Promise<void> {
             videoId,
             episodesInSeason: meta.episodesInSeason,
             ...(meta.sessionId ? { sessionId: meta.sessionId } : {}),
+            ...(legacyContextRevision ? { legacyContextRevision } : {}),
             ...(data.mpvPid && pathHash ? { mpvPid: data.mpvPid, pathHash } : {}),
             extraEpisodes,
             ...(Array.isArray(sharedConfig.providers) ? { providers: sharedConfig.providers } : {}),

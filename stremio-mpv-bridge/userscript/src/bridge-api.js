@@ -23,7 +23,7 @@ function getUserscriptVersion() {
     return diagnosticVersion(typeof GM_info === "undefined" ? undefined : GM_info.script?.version);
 }
 
-function postProfileStatus(route, data, timeout = 3000) {
+function postBridgeJson(route, data, timeout = 3000) {
     return new Promise((resolve, reject) => {
         GM_xmlhttpRequest({
             method: "POST",
@@ -33,22 +33,28 @@ function postProfileStatus(route, data, timeout = 3000) {
             timeout,
             onload: (response) => {
                 try {
-                    if (response.status !== 200) throw new Error("Profile check failed");
+                    if (response.status !== 200) throw new Error("Bridge request failed");
                     resolve(JSON.parse(response.responseText));
                 } catch (error) {
                     reject(error);
                 }
             },
-            onerror: () => reject(new Error("Profile check connection failed")),
-            ontimeout: () => reject(new Error("Profile check timed out")),
+            onerror: () => reject(new Error("Bridge connection failed")),
+            ontimeout: () => reject(new Error("Bridge request timed out")),
         });
     });
+}
+
+export async function clearLegacyPlaybackContext() {
+    const { cleared } = await postBridgeJson("/playback/clear-legacy-context", { clearLegacyContext: true });
+    if (!Array.isArray(cleared)) throw new Error("Invalid bridge cleanup response");
+    return cleared.length > 0;
 }
 
 export async function readPlaylistHistory(profile, { libraryItemId, videoId }) {
     if (!profile || !libraryItemId || !videoId) return null;
     try {
-        const { watchedVideoIds, catalogVideoIds } = await postProfileStatus(
+        const { watchedVideoIds, catalogVideoIds } = await postBridgeJson(
             "/playlist/history",
             {
                 profile,
@@ -70,10 +76,10 @@ async function checkPlaybackProfile() {
         const monitorId = GM_getValue(PROFILE_MONITOR_KEY, null);
         if (!monitorId) return;
         const fingerprint = await fingerprintStremioProfile(readActiveStremioProfile());
-        const { sessionId } = await postProfileStatus("/playback/profile", { monitorId, fingerprint });
+        const { sessionId } = await postBridgeJson("/playback/profile", { monitorId, fingerprint });
         if (sessionId) {
             const currentFingerprint = await fingerprintStremioProfile(readActiveStremioProfile());
-            await postProfileStatus("/playback/revoke-auth", { sessionId, monitorId, fingerprint: currentFingerprint });
+            await postBridgeJson("/playback/revoke-auth", { sessionId, monitorId, fingerprint: currentFingerprint });
         }
     } catch {
         log("[Bridge] Could not check the playback profile");
