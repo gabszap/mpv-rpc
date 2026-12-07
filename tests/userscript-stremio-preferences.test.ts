@@ -15,11 +15,11 @@ it("reads the latest saved Stremio choices for each opening", async () => {
         stored.set("playlistHistoryMode", "sequential");
 
         expect(first).toEqual({
-            stremioSettings: { sync: true, resume: "ask", flushOnExit: false },
+            stremioSettings: { resume: "ask", flushOnExit: false },
             playlistHistoryMode: "unwatched",
         });
         expect(readStremioPreferences()).toEqual({
-            stremioSettings: { sync: false, libraryCreation: "off" },
+            stremioSettings: { libraryCreation: "off" },
             playlistHistoryMode: "sequential",
         });
     } finally {

@@ -101,7 +101,6 @@ it("keeps each initial episode bound to the MPV process when settings are saved"
     const { stremioPlayback } = JSON.parse(raw);
     expect(stremioPlayback).toMatchObject({ version: 1, status: "active", pid: 123, catalogVideoIds: null });
     expect(stremioPlayback.stremioSettings).toEqual({
-        sync: true,
         resume: "ask",
         libraryCreation: "continue-watching",
         flushOnExit: false,

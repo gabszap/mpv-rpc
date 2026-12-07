@@ -75,12 +75,29 @@ function resumeData(mpvPid: number, episode = 1): MpvData {
     };
 }
 
-it("can enable Stremio sync and resume for just the opening even when the RPC defaults are off", async () => {
+it("does not resume or write when Stremio sync is off, even with an old opening override", async () => {
     const playback = await import("../src/stremio-sync/playback");
     vi.clearAllMocks();
     config.stremio.enabled = false;
-    config.stremio.resume = false;
     openingSettings.current = { sync: true, resume: "always" };
+    readResume.mockResolvedValue(null);
+    trySync.mockResolvedValue({ status: "skipped", reason: "test", silent: true });
+    const data = resumeData(1089);
+
+    playback.prepareStremioResume(data);
+    playback.updateStremioPlayback({ ...data, time_pos: 42, mpvPlaybackRevision: 2 });
+    await playback.flushStremioPlayback();
+
+    expect(readResume).not.toHaveBeenCalled();
+    expect(trySync).not.toHaveBeenCalled();
+});
+
+it("honors the opening's resume choice when Stremio sync is enabled in the RPC", async () => {
+    const playback = await import("../src/stremio-sync/playback");
+    vi.clearAllMocks();
+    config.stremio.enabled = true;
+    config.stremio.resume = false;
+    openingSettings.current = { sync: false, resume: "always" };
     trySync.mockResolvedValue({ status: "skipped", reason: "test", silent: true });
     readResume.mockResolvedValueOnce({ seconds: 42 });
     seekResume.mockResolvedValueOnce(true);
@@ -108,22 +125,18 @@ it("keeps periodic updates when the opening disables the final write on exit", a
 });
 
 it.each([
-    { flushOnExit: true, nextSync: false, expected: 1 },
-    { flushOnExit: false, nextSync: true, expected: 0 },
-])("uses the closing player's own exit preference when the next player has sync=$nextSync", async ({
-    flushOnExit,
-    nextSync,
-    expected,
-}) => {
+    { flushOnExit: true, expected: 1 },
+    { flushOnExit: false, expected: 0 },
+])("uses the closing player's own exit preference (flushOnExit=$flushOnExit)", async ({ flushOnExit, expected }) => {
     const playback = await import("../src/stremio-sync/playback");
     vi.clearAllMocks();
     trySync.mockResolvedValue({ status: "skipped", reason: "test", silent: true });
     const first = { ...resumeData(1092), time_pos: 20 };
-    openingSettings.current = { sync: true, flushOnExit };
+    openingSettings.current = { flushOnExit };
     playback.updateStremioPlayback(first);
     await vi.waitFor(() => expect(trySync).toHaveBeenCalledOnce());
 
-    openingSettings.current = { sync: nextSync, flushOnExit: false };
+    openingSettings.current = { flushOnExit: !flushOnExit };
     playback.updateStremioPlayback({ ...resumeData(1093), time_pos: 25 });
     await playback.flushStremioPlayback();
 

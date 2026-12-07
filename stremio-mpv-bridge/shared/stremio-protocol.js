@@ -1,9 +1,8 @@
 const STREMIO_PLAYBACK_PROTOCOL = 1;
 
 function sanitizeStremioSettings(value) {
-    const { sync, resume, libraryCreation, flushOnExit } = value ?? {};
+    const { resume, libraryCreation, flushOnExit } = value ?? {};
     return {
-        ...(typeof sync === "boolean" ? { sync } : {}),
         ...(resume === "never" || resume === "ask" || resume === "always" ? { resume } : {}),
         ...(libraryCreation === "off" || libraryCreation === "continue-watching" || libraryCreation === "add-to-library"
             ? { libraryCreation }

@@ -223,7 +223,7 @@ The userscript includes a settings modal (“MPV Bridge Settings”) that lets y
 - Extra episodes count (only in batch mode)
 - Keyboard shortcut (default `v`)
 
-Under **MPV Bridge Settings → Stremio → Episodes to queue**, choose **Next unwatched episodes** to apply the active Stremio profile's watched history to the initial MPV playlist and AutoFetch. The episode you choose always opens first, and items already queued keep their order. The setting takes effect the next time you open an episode. **Next episodes in order** is the default.
+Under **MPV Bridge Settings → Playback → Auto-Fetch Episodes**, set **Episode order** to **Next unwatched** to apply the active Stremio profile's watched history to the initial MPV playlist and AutoFetch. The episode you choose always opens first, and items already queued keep their order. The setting takes effect the next time you open an episode. **Next in order** is the default.
 
 IMDb series use their Cinemeta catalog. For series and anime with addon-specific IDs, the bridge checks the metadata addons installed in the active Stremio profile over HTTPS. It uses the Stremio watched order and keeps the exact episode IDs, including Kitsu and MAL entries that use IMDb video IDs. If the catalog or watched history is ambiguous, unavailable or inconsistent, the bridge queues episodes in order.
 
@@ -323,7 +323,7 @@ For playback diagnostics, record the session ID, library item ID, video ID and t
 
 Stremio Sync reads the library before updating it and preserves the remote watched field when a catalog change prevents a reliable mapping. A simultaneous write from another Stremio client can still race that update.
 
-Open **MPV Bridge Settings → Stremio** to choose progress sync, resume, and library creation. **Sync to the active profile** enables Stremio sync for playback opened by the userscript. **Use RPC setting** inherits the corresponding `.env` setting (`STREMIO_SYNC`, `STREMIO_RESUME`, or `STREMIO_LIBRARY_CREATION`). The choices take effect on the next opening. Resume and library creation require sync for that opening.
+Set `STREMIO_SYNC=true` in the RPC's `.env` to enable progress sync for the active profile. Choose **Resume from Stremio** under **MPV Bridge Settings → Playback**, and configure library creation under **Advanced**. **Use RPC setting** inherits `STREMIO_RESUME` or `STREMIO_LIBRARY_CREATION` from `.env`. These choices take effect on the next opening with sync enabled.
 
 - `ask` shows the saved Stremio position and the opening MPV position in the RPC console for 30 seconds. Enter `resume <id> stremio`, `resume <id> local` or `resume <id> start` with the ID shown. MPV keeps playing while you decide and stays where it is if you keep local playback or let the offer expire. Starting over applies to this opening. Once enough progress has accumulated to sync, it can replace the old position if the Stremio item still matches what was offered.
 - `always` automatically prefers a verified Stremio position on opening, including when MPV has loaded a local watch-later position. The legacy `true` or `1` setting keeps an MPV position that has already advanced.
@@ -337,7 +337,7 @@ Set `STREMIO_HISTORY=true` with `STREMIO_SYNC=true` to reconcile the active prof
 
 Stremio Sync verifies that the key from the active Stremio Web profile belongs to the profile that opened the item. After updating the bridge and userscript, reopen the item to bind the profile. A monitored browser tab revokes its playback authorization when the profile changes or signs out. Local playback and AutoFetch can continue while library sync is unavailable.
 
-**Sync progress on exit** controls the final update when MPV or the RPC closes, independently of periodic sync. On a normal exit or an OS shutdown signal, the RPC gives the Stremio queue up to four seconds to finish. If the network stalls, it cancels the active request and reports that the last update could not be confirmed.
+**MPV Bridge Settings → Advanced → Sync progress on exit** controls the final update when MPV or the RPC closes, independently of periodic sync. On a normal exit or an OS shutdown signal, the RPC gives the Stremio queue up to four seconds to finish. If the network stalls, it cancels the active request and reports that the last update could not be confirmed.
 
 For a title or episode mismatch, open `http://127.0.0.1:9632/diagnostics` while the item is open in MPV. The report gives the bridge and userscript versions, playback protocol, selected item IDs, authorization state, title source and an ID for matching the logs. The RPC prints its own version on startup. With `DEBUG=true`, `.anime_cache/stremio_sync_log.txt` reports the verified identity and title source with the same diagnostic ID. Use the installed Stremio Web version from its About screen when reporting compatibility issues.
 
@@ -602,7 +602,7 @@ O userscript tem um modal (“MPV Bridge Settings”) com:
 - Quantidade de episódios extras (apenas no modo batch)
 - Atalho de teclado (padrão `v`)
 
-Em **MPV Bridge Settings → Stremio → Episodes to queue**, selecione **Next unwatched episodes** para usar o histórico do perfil ativo do Stremio na fila inicial do MPV e no AutoFetch. O episódio escolhido sempre abre primeiro e os itens já enfileirados mantêm sua ordem. A preferência vale na próxima abertura. **Next episodes in order** é o padrão.
+Em **MPV Bridge Settings → Playback → Auto-Fetch Episodes**, selecione **Next unwatched** em **Episode order** para usar o histórico do perfil ativo do Stremio na fila inicial do MPV e no AutoFetch. O episódio escolhido sempre abre primeiro e os itens já enfileirados mantêm sua ordem. A preferência vale na próxima abertura. **Next in order** é o padrão.
 
 Séries com ID IMDb usam o catálogo do Cinemeta. Para séries e animes com IDs próprios, o bridge consulta por HTTPS os addons de metadados instalados no perfil ativo. Ele usa a ordem de assistidos do Stremio e preserva os IDs exatos dos episódios, incluindo Kitsu e entradas MAL com episódios IMDb. Quando o catálogo ou o histórico fica indisponível, ambíguo ou inconsistente, a fila segue em ordem sequencial.
 
@@ -702,7 +702,7 @@ Para diagnosticar a reprodução, anote o ID da sessão, o ID do item da bibliot
 
 O Stremio Sync consulta a biblioteca antes de gravar e preserva o campo de assistidos quando uma mudança no catálogo impede mapear os episódios com segurança. Uma gravação simultânea de outro cliente Stremio ainda pode concorrer com essa atualização.
 
-Abra **MPV Bridge Settings → Stremio** para escolher a sincronização, a retomada e a criação de itens. **Sync to the active profile** ativa a sincronização para a reprodução aberta pelo userscript. **Use RPC setting** herda a opção correspondente do `.env` (`STREMIO_SYNC`, `STREMIO_RESUME` ou `STREMIO_LIBRARY_CREATION`). As escolhas valem na próxima abertura. Retomada e criação exigem sincronização ativa nessa abertura.
+Defina `STREMIO_SYNC=true` no `.env` do RPC para sincronizar o progresso do perfil ativo. Escolha **Resume from Stremio** em **MPV Bridge Settings → Playback** e configure a criação de itens em **Advanced**. **Use RPC setting** herda `STREMIO_RESUME` ou `STREMIO_LIBRARY_CREATION` do `.env`. As escolhas valem na próxima abertura com a sincronização ativa.
 
 - `ask` mostra por 30 segundos as posições salvas no Stremio e na abertura do MPV. No console do RPC, use `resume <id> stremio`, `resume <id> local` ou `resume <id> start` com o ID exibido. O MPV continua tocando enquanto você decide e mantém a reprodução se você escolher a posição local ou se a oferta expirar. Começar do zero vale para aquela abertura. Quando houver progresso suficiente para sincronizar, ele poderá substituir a posição antiga se o item no Stremio ainda corresponder ao estado apresentado.
 - `always` prioriza a posição verificada do Stremio ao abrir, mesmo se o MPV tiver carregado uma posição local com o watch-later. A configuração anterior, `true` ou `1`, preserva a posição local se o MPV já tiver avançado.
@@ -716,7 +716,7 @@ Defina `STREMIO_HISTORY=true` junto com `STREMIO_SYNC=true` para conciliar o his
 
 O Stremio Sync verifica se a chave do perfil ativo do Stremio Web corresponde ao perfil que abriu o item. Depois de atualizar o bridge e o userscript, abra o item novamente para vincular o perfil. A aba monitorada revoga a autorização da reprodução ao detectar troca de perfil ou logout. A reprodução local e o AutoFetch continuam disponíveis quando a sincronização da biblioteca estiver suspensa.
 
-**Sync progress on exit** controla a última atualização ao fechar o MPV ou o RPC, independentemente das gravações periódicas. No encerramento normal ou por sinal do sistema, o RPC dá até quatro segundos para a fila do Stremio terminar. Se a rede travar, o RPC cancela a requisição ativa e informa que a última gravação ficou sem confirmação.
+**MPV Bridge Settings → Advanced → Sync progress on exit** controla a última atualização ao fechar o MPV ou o RPC, independentemente das gravações periódicas. No encerramento normal ou por sinal do sistema, o RPC dá até quatro segundos para a fila do Stremio terminar. Se a rede travar, o RPC cancela a requisição ativa e informa que a última gravação ficou sem confirmação.
 
 Se o título ou episódio divergir, abra `http://127.0.0.1:9632/diagnostics` enquanto o item estiver no MPV. O relatório mostra as versões do bridge e do userscript, o protocolo, os IDs do item selecionado, o estado da autorização, a origem do título e um ID para cruzar os logs. O RPC exibe a própria versão ao iniciar. Com `DEBUG=true`, `.anime_cache/stremio_sync_log.txt` registra a identidade verificada e a origem do título com o mesmo ID de diagnóstico. Use a versão da tela Sobre do Stremio Web ao reportar incompatibilidades.
 
