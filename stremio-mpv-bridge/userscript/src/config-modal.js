@@ -6,6 +6,7 @@ import { showConfirmModal } from "./confirm-modal.js";
 import { CONFIG } from "./constants.js";
 import { updateButtonInfo } from "./floating-ui.js";
 import { log } from "./logging.js";
+import { openStremioDirectLink } from "./playback.js";
 import {
     AVAILABLE_PROVIDERS,
     getProviderDefaults,
@@ -20,6 +21,7 @@ import {
     settings,
 } from "./settings.js";
 import { showToast } from "./toasts.js";
+import { parseCurrentURL } from "./url-parser.js";
 
 function optionPills(name, selected, options) {
     return `<div class="mpv-option-pills">
@@ -39,6 +41,8 @@ export function createConfigModal() {
     if (document.getElementById("stremio-mpv-modal")) return;
 
     const modal = document.createElement("div");
+    const directLinkRoute = window.location.hash;
+    const directLinkEpisode = parseCurrentURL();
     const { stremioSettings: stremio } = readStremioPreferences();
     modal.id = "stremio-mpv-modal";
     const storedIconMode = GM_getValue("iconMode", "default");
@@ -235,6 +239,9 @@ export function createConfigModal() {
                 cursor: pointer; accent-color: #8b5cf6;
                 appearance: auto; -webkit-appearance: checkbox;
                 margin: 0; filter: invert(0.8) hue-rotate(180deg) brightness(0.7);
+            }
+            .mpv-direct-association {
+                margin-top: 8px; color: #ccc; font-size: 13px; cursor: pointer;
             }
             .mpv-drag-handle:hover { color: #fff !important; }
             .mpv-provider-item.dragging { opacity: 0.4; transform: scale(0.98); border-radius: 8px; background: rgba(139, 92, 246, 0.05); }
@@ -565,7 +572,15 @@ export function createConfigModal() {
                             <input type="text" id="mpv-direct-link" class="mpv-input" placeholder="Paste stream URL here..." style="flex: 1;">
                             <button class="mpv-btn mpv-btn-save" id="mpv-open-link" style="padding: 10px 16px; white-space: nowrap;">▶ Open</button>
                         </div>
-                        <div class="mpv-help" style="margin-top: 4px;">Open any URL directly in MPV</div>
+                        ${
+                            directLinkEpisode?.episode
+                                ? `<label class="mpv-checkbox-group mpv-direct-association">
+                                <input type="checkbox" class="mpv-checkbox" id="mpv-direct-link-episode">
+                                <span>This link is the selected Stremio episode (S${directLinkEpisode.season}E${directLinkEpisode.episode})</span>
+                            </label>
+                            <div class="mpv-help">Use this episode for Stremio sync, resume and Auto-Fetch.</div>`
+                                : '<div class="mpv-help">Select an episode in Stremio to link a direct URL to it.</div>'
+                        }
                     </div>
 
                     <div class="mpv-form-group" style="margin-top: 30px; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 20px;">
@@ -971,6 +986,9 @@ export function createConfigModal() {
         const linkInput = modal.querySelector("#mpv-direct-link");
         const url = linkInput?.value?.trim();
         const directLinkGroup = linkInput?.closest(".mpv-form-group");
+        const openBtn = modal.querySelector("#mpv-open-link");
+        const episodeLink = modal.querySelector("#mpv-direct-link-episode");
+        if (openBtn.disabled) return;
 
         // Remove any existing "Open Anyway" button
         const existingForceBtn = directLinkGroup?.querySelector(".mpv-force-open-btn");
@@ -1014,38 +1032,39 @@ export function createConfigModal() {
             title = "Direct Link";
         }
 
+        openBtn.textContent = "⏳";
+        openBtn.disabled = true;
         try {
             if (!(await checkServer())) {
                 showToast("Server offline! Run: npm run bridge", "error");
                 return;
             }
 
-            const openBtn = modal.querySelector("#mpv-open-link");
-            openBtn.textContent = "⏳";
-            openBtn.disabled = true;
-
-            await new Promise((resolve, reject) => {
-                GM_xmlhttpRequest({
-                    method: "POST",
-                    url: `${CONFIG.SERVER_URL}/play`,
-                    headers: { "Content-Type": "application/json" },
-                    data: JSON.stringify({
-                        playlist: [{ url, title }],
-                        contentTitle: title,
-                        args: settings.mpvArgsStr,
-                    }),
-                    onload: (r) => (r.status === 200 ? resolve() : reject(new Error("Server error"))),
-                    onerror: () => reject(new Error("Connection failed")),
+            if (episodeLink?.checked) {
+                await openStremioDirectLink(url, directLinkRoute);
+                episodeLink.checked = false;
+            } else {
+                await new Promise((resolve, reject) => {
+                    GM_xmlhttpRequest({
+                        method: "POST",
+                        url: `${CONFIG.SERVER_URL}/play`,
+                        headers: { "Content-Type": "application/json" },
+                        data: JSON.stringify({
+                            playlist: [{ url, title }],
+                            contentTitle: title,
+                            args: settings.mpvArgsStr,
+                        }),
+                        onload: (r) => (r.status === 200 ? resolve() : reject(new Error("Server error"))),
+                        onerror: () => reject(new Error("Connection failed")),
+                    });
                 });
-            });
+                showToast("Opening in MPV...", "success");
+            }
 
-            showToast("Opening in MPV...", "success");
             linkInput.value = "";
-            openBtn.textContent = "▶ Open";
-            openBtn.disabled = false;
         } catch (err) {
             showToast(`Failed: ${err.message}`, "error");
-            const openBtn = modal.querySelector("#mpv-open-link");
+        } finally {
             openBtn.textContent = "▶ Open";
             openBtn.disabled = false;
         }

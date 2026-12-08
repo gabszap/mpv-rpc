@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { handleMPVClick } from "../stremio-mpv-bridge/userscript/src/playback.js";
+import { handleMPVClick, openStremioDirectLink } from "../stremio-mpv-bridge/userscript/src/playback.js";
 import { showResumeDialog } from "../stremio-mpv-bridge/userscript/src/toasts.js";
 
 const bridge = vi.hoisted(() => ({
@@ -136,4 +136,43 @@ describe("userscript history playlist", () => {
         expect(bridge.sendToMPV.mock.calls[0][0].map((item) => item.episode)).toEqual([9, 11, 12]);
         expect(requested).toEqual(["kitsu:123:9", "kitsu:123:1:11", "kitsu:123:12"]);
     });
+});
+
+it.each([
+    { series: "tt50001", result: "linked" },
+    { series: "tt50002", result: "unverified" },
+    { series: "tt50003", result: "navigated" },
+])("routes a manual URL for the selected episode ($result)", async ({ series, result }) => {
+    const videoId = `${series}:1:3`;
+    const route = `#/detail/series/${series}/${videoId}`;
+    const location = { hash: route };
+    const url = "https://media.test/opaque-stream.mp4";
+    vi.stubGlobal("window", { location, addEventListener() {}, removeEventListener() {} });
+    vi.stubGlobal("localStorage", {
+        getItem: () => JSON.stringify({ auth: { user: { _id: "profile-a" }, key: "test-key" } }),
+    });
+    vi.stubGlobal("GM_xmlhttpRequest", ({ url, onload }: { url: string; onload: (r: object) => void }) => {
+        expect(url).toContain("/meta/series/");
+        if (result === "navigated") location.hash = "#/search";
+        const status = result === "unverified" ? 404 : 200;
+        onload({
+            status,
+            responseText: JSON.stringify({
+                meta: { id: series, type: "series", name: "Example", videos: [{ id: videoId }] },
+            }),
+        });
+    });
+    bridge.sendToMPV.mockResolvedValue(true);
+
+    if (result !== "linked") {
+        await expect(openStremioDirectLink(url, route)).rejects.toThrow(result === "navigated" ? /changed/ : /verify/);
+        expect(bridge.sendToMPV).not.toHaveBeenCalled();
+        return;
+    }
+    await openStremioDirectLink(url, route);
+    expect(bridge.sendToMPV).toHaveBeenCalledExactlyOnceWith(
+        [expect.objectContaining({ url, title: "Example S01E03", videoId })],
+        expect.objectContaining({ libraryItemId: series, videoId, playlistHistoryMode: "unwatched" }),
+        expect.any(Function),
+    );
 });

@@ -103,13 +103,7 @@ export async function handleMPVClick(e) {
             return;
         }
 
-        const profileBound = await sendToMPV(playlist, content, isCurrent);
-        if (!isCurrent()) return;
-        showToast(`Opening ${playlist.length} item(s) in MPV`, "success");
-        if (profileBound && content.stremioSettings.resume === "ask") {
-            showResumeDialog();
-        }
-        showNowPlayingWidget(playlist[0].title || content.name || "Unknown Video");
+        await openStremioPlaylist(playlist, content, isCurrent);
     } catch (error) {
         if (!isCurrent()) return;
         log("Error:", error);
@@ -120,6 +114,69 @@ export async function handleMPVClick(e) {
             playbackRequest = null;
             btn.classList.remove("loading");
         }
+    }
+}
+
+async function openStremioPlaylist(playlist, content, isCurrent, requireProfile = false) {
+    const profileBound = await sendToMPV(playlist, content, isCurrent);
+    if (!isCurrent()) return;
+    if (requireProfile && !profileBound) {
+        showToast("MPV opened, but the Stremio profile could not be linked.", "error");
+        return;
+    }
+    showToast(`Opening ${playlist.length} item(s) in MPV`, "success");
+    if (profileBound && content.stremioSettings.resume === "ask") showResumeDialog();
+    showNowPlayingWidget(playlist[0].title || content.name || "Unknown Video");
+}
+
+// The settings checkbox explicitly identifies the episode represented by the
+// manual URL. Apply the same profile, metadata, and per-session settings as normal playback.
+export async function openStremioDirectLink(url, route) {
+    if (window.location.hash !== route) throw new Error("The selected Stremio episode changed. Reopen Settings.");
+    const content = parseCurrentURL();
+    if (!content?.episode) throw new Error("Select the episode in Stremio before linking a URL.");
+    const profile = readActiveStremioProfile();
+    if (!profile) throw new Error("Sign in to Stremio before linking a URL to an episode.");
+    Object.assign(content, readStremioPreferences());
+
+    const navigation = new AbortController();
+    const cancel = () => navigation.abort();
+    window.addEventListener("hashchange", cancel);
+    const isCurrent = () =>
+        !navigation.signal.aborted &&
+        window.location.hash === route &&
+        sameStremioProfile(profile, readActiveStremioProfile());
+    try {
+        const providers = settings.providers.filter((provider) => provider.enabled && provider.url);
+        await resolveRouteMetadata(content, providers, 0, isCurrent, navigation.signal);
+        if (!isCurrent()) throw new Error("The selected episode or Stremio profile changed.");
+        if (
+            content.nameSource !== "metadata-by-id" ||
+            (content.seriesId !== content.streamId && !content.mappingVerified)
+        ) {
+            throw new Error("Could not verify the selected Stremio episode.");
+        }
+
+        const season = String(content.season).padStart(2, "0");
+        const episode = String(content.episode).padStart(2, "0");
+        const episodeTitle = content.episodeTitle ? ` - ${content.episodeTitle}` : "";
+        await openStremioPlaylist(
+            [
+                {
+                    url,
+                    title: `${content.name} S${season}E${episode}${episodeTitle}`,
+                    streamId: content.streamId,
+                    videoId: content.videoId,
+                    season: content.season,
+                    episode: content.episode,
+                },
+            ],
+            content,
+            isCurrent,
+            true,
+        );
+    } finally {
+        window.removeEventListener("hashchange", cancel);
     }
 }
 

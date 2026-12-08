@@ -1530,13 +1530,7 @@
         showToast("No streams found", "error");
         return;
       }
-      const profileBound = await sendToMPV(playlist, content, isCurrent);
-      if (!isCurrent()) return;
-      showToast(`Opening ${playlist.length} item(s) in MPV`, "success");
-      if (profileBound && content.stremioSettings.resume === "ask") {
-        showResumeDialog();
-      }
-      showNowPlayingWidget(playlist[0].title || content.name || "Unknown Video");
+      await openStremioPlaylist(playlist, content, isCurrent);
     } catch (error) {
       if (!isCurrent()) return;
       log("Error:", error);
@@ -1547,6 +1541,57 @@
         playbackRequest = null;
         btn.classList.remove("loading");
       }
+    }
+  }
+  async function openStremioPlaylist(playlist, content, isCurrent, requireProfile = false) {
+    const profileBound = await sendToMPV(playlist, content, isCurrent);
+    if (!isCurrent()) return;
+    if (requireProfile && !profileBound) {
+      showToast("MPV opened, but the Stremio profile could not be linked.", "error");
+      return;
+    }
+    showToast(`Opening ${playlist.length} item(s) in MPV`, "success");
+    if (profileBound && content.stremioSettings.resume === "ask") showResumeDialog();
+    showNowPlayingWidget(playlist[0].title || content.name || "Unknown Video");
+  }
+  async function openStremioDirectLink(url, route) {
+    if (window.location.hash !== route) throw new Error("The selected Stremio episode changed. Reopen Settings.");
+    const content = parseCurrentURL();
+    if (!content?.episode) throw new Error("Select the episode in Stremio before linking a URL.");
+    const profile = readActiveStremioProfile();
+    if (!profile) throw new Error("Sign in to Stremio before linking a URL to an episode.");
+    Object.assign(content, readStremioPreferences());
+    const navigation = new AbortController();
+    const cancel = () => navigation.abort();
+    window.addEventListener("hashchange", cancel);
+    const isCurrent = () => !navigation.signal.aborted && window.location.hash === route && sameStremioProfile(profile, readActiveStremioProfile());
+    try {
+      const providers = settings.providers.filter((provider) => provider.enabled && provider.url);
+      await resolveRouteMetadata(content, providers, 0, isCurrent, navigation.signal);
+      if (!isCurrent()) throw new Error("The selected episode or Stremio profile changed.");
+      if (content.nameSource !== "metadata-by-id" || content.seriesId !== content.streamId && !content.mappingVerified) {
+        throw new Error("Could not verify the selected Stremio episode.");
+      }
+      const season = String(content.season).padStart(2, "0");
+      const episode = String(content.episode).padStart(2, "0");
+      const episodeTitle = content.episodeTitle ? ` - ${content.episodeTitle}` : "";
+      await openStremioPlaylist(
+        [
+          {
+            url,
+            title: `${content.name} S${season}E${episode}${episodeTitle}`,
+            streamId: content.streamId,
+            videoId: content.videoId,
+            season: content.season,
+            episode: content.episode
+          }
+        ],
+        content,
+        isCurrent,
+        true
+      );
+    } finally {
+      window.removeEventListener("hashchange", cancel);
     }
   }
   async function resolveRouteMetadata(content, providers, limit, isCurrent, signal) {
@@ -2156,6 +2201,8 @@
   function createConfigModal() {
     if (document.getElementById("stremio-mpv-modal")) return;
     const modal = document.createElement("div");
+    const directLinkRoute = window.location.hash;
+    const directLinkEpisode = parseCurrentURL();
     const { stremioSettings: stremio } = readStremioPreferences();
     modal.id = "stremio-mpv-modal";
     const storedIconMode = GM_getValue("iconMode", "default");
@@ -2342,6 +2389,9 @@
                 cursor: pointer; accent-color: #8b5cf6;
                 appearance: auto; -webkit-appearance: checkbox;
                 margin: 0; filter: invert(0.8) hue-rotate(180deg) brightness(0.7);
+            }
+            .mpv-direct-association {
+                margin-top: 8px; color: #ccc; font-size: 13px; cursor: pointer;
             }
             .mpv-drag-handle:hover { color: #fff !important; }
             .mpv-provider-item.dragging { opacity: 0.4; transform: scale(0.98); border-radius: 8px; background: rgba(139, 92, 246, 0.05); }
@@ -2665,7 +2715,11 @@
                             <input type="text" id="mpv-direct-link" class="mpv-input" placeholder="Paste stream URL here..." style="flex: 1;">
                             <button class="mpv-btn mpv-btn-save" id="mpv-open-link" style="padding: 10px 16px; white-space: nowrap;">▶ Open</button>
                         </div>
-                        <div class="mpv-help" style="margin-top: 4px;">Open any URL directly in MPV</div>
+                        ${directLinkEpisode?.episode ? `<label class="mpv-checkbox-group mpv-direct-association">
+                                <input type="checkbox" class="mpv-checkbox" id="mpv-direct-link-episode">
+                                <span>This link is the selected Stremio episode (S${directLinkEpisode.season}E${directLinkEpisode.episode})</span>
+                            </label>
+                            <div class="mpv-help">Use this episode for Stremio sync, resume and Auto-Fetch.</div>` : '<div class="mpv-help">Select an episode in Stremio to link a direct URL to it.</div>'}
                     </div>
 
                     <div class="mpv-form-group" style="margin-top: 30px; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 20px;">
@@ -3013,6 +3067,9 @@
       const linkInput = modal.querySelector("#mpv-direct-link");
       const url = linkInput?.value?.trim();
       const directLinkGroup = linkInput?.closest(".mpv-form-group");
+      const openBtn = modal.querySelector("#mpv-open-link");
+      const episodeLink = modal.querySelector("#mpv-direct-link-episode");
+      if (openBtn.disabled) return;
       const existingForceBtn = directLinkGroup?.querySelector(".mpv-force-open-btn");
       if (existingForceBtn) existingForceBtn.remove();
       if (!url) {
@@ -3041,35 +3098,37 @@
       } catch {
         title = "Direct Link";
       }
+      openBtn.textContent = "⏳";
+      openBtn.disabled = true;
       try {
         if (!await checkServer()) {
           showToast("Server offline! Run: npm run bridge", "error");
           return;
         }
-        const openBtn = modal.querySelector("#mpv-open-link");
-        openBtn.textContent = "⏳";
-        openBtn.disabled = true;
-        await new Promise((resolve, reject) => {
-          GM_xmlhttpRequest({
-            method: "POST",
-            url: `${CONFIG.SERVER_URL}/play`,
-            headers: { "Content-Type": "application/json" },
-            data: JSON.stringify({
-              playlist: [{ url, title }],
-              contentTitle: title,
-              args: settings.mpvArgsStr
-            }),
-            onload: (r) => r.status === 200 ? resolve() : reject(new Error("Server error")),
-            onerror: () => reject(new Error("Connection failed"))
+        if (episodeLink?.checked) {
+          await openStremioDirectLink(url, directLinkRoute);
+          episodeLink.checked = false;
+        } else {
+          await new Promise((resolve, reject) => {
+            GM_xmlhttpRequest({
+              method: "POST",
+              url: `${CONFIG.SERVER_URL}/play`,
+              headers: { "Content-Type": "application/json" },
+              data: JSON.stringify({
+                playlist: [{ url, title }],
+                contentTitle: title,
+                args: settings.mpvArgsStr
+              }),
+              onload: (r) => r.status === 200 ? resolve() : reject(new Error("Server error")),
+              onerror: () => reject(new Error("Connection failed"))
+            });
           });
-        });
-        showToast("Opening in MPV...", "success");
+          showToast("Opening in MPV...", "success");
+        }
         linkInput.value = "";
-        openBtn.textContent = "▶ Open";
-        openBtn.disabled = false;
       } catch (err) {
         showToast(`Failed: ${err.message}`, "error");
-        const openBtn = modal.querySelector("#mpv-open-link");
+      } finally {
         openBtn.textContent = "▶ Open";
         openBtn.disabled = false;
       }
