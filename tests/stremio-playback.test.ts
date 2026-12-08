@@ -133,6 +133,25 @@ it("saves progress on exit even when an old opening disabled the final write", a
     expect(trySync).toHaveBeenNthCalledWith(2, data, expect.objectContaining({ flush: true }));
 });
 
+it("prints each confirmed progress write for the same episode", async () => {
+    const playback = await import("../src/stremio-sync/playback");
+    vi.clearAllMocks();
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    trySync
+        .mockResolvedValueOnce({ status: "synced", libraryItemId: "tt123" })
+        .mockResolvedValueOnce({ status: "synced", libraryItemId: "tt123" })
+        .mockResolvedValue({ status: "skipped", reason: "test", silent: true });
+    const first = { ...resumeData(1094), time_pos: 20, percent_pos: 2 };
+
+    playback.updateStremioPlayback(first);
+    await vi.waitFor(() => expect(log).toHaveBeenCalledWith("[Stremio] Synced tt123 at 2%"));
+    playback.updateStremioPlayback({ ...first, time_pos: 110, percent_pos: 11 });
+    await vi.waitFor(() => expect(trySync).toHaveBeenCalledTimes(2));
+    await playback.flushStremioPlayback();
+
+    expect(log).toHaveBeenCalledWith("[Stremio] Synced tt123 at 11%");
+});
+
 it("saves the previous player's progress on replacement despite a legacy exit preference", async () => {
     const playback = await import("../src/stremio-sync/playback");
     vi.clearAllMocks();

@@ -358,8 +358,8 @@ async function runJobs(signal: AbortSignal): Promise<void> {
                 retryKey = null;
                 failures = 0;
             }
-            logOnce(
-                `${key}:synced`,
+            lastDiagnostic = "";
+            console.log(
                 result.progressPreserved
                     ? `[Stremio] Synced watched history for ${result.libraryItemId} and kept the remote position`
                     : `[Stremio] Synced ${result.libraryItemId} at ${Math.round(snapshot.data.percent_pos)}%`,
