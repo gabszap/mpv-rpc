@@ -333,6 +333,47 @@ describe("Stremio sync MVP", () => {
         expect(api.putLibraryItem).not.toHaveBeenCalled();
     });
 
+    it("gives the watched catalog its own deadline after reading the library", async () => {
+        vi.useFakeTimers();
+        const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+            const controller = new AbortController();
+            setTimeout(() => controller.abort(), ms);
+            return controller.signal;
+        });
+        const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+        const videoIds = ["tt1234567:1:1", "tt1234567:1:2"];
+        const watched = encodeWatched({
+            anchorVideoId: videoIds[0],
+            anchorLength: 1,
+            watchedEpisodes: [true, false],
+        });
+        vi.mocked(api.getAuthenticatedStremioProfileId).mockImplementationOnce(async () => {
+            await delay(800);
+            return TEST_AUTH.profileId;
+        });
+        vi.mocked(api.getLibraryItem).mockImplementationOnce(async () => {
+            await delay(450);
+            return { ...resumeItem, state: { ...resumeItem.state, watched } };
+        });
+        vi.mocked(meta.fetchVideoIds).mockImplementationOnce(async (_imdbId, signal) => {
+            await delay(2500);
+            return signal?.aborted ? null : videoIds;
+        });
+
+        try {
+            const snapshot = resumeSnapshot();
+            if (!snapshot.context) throw new Error("Expected a versioned playback context");
+            mockPlaybackContext({ ...snapshot.context, catalogVideoIds: undefined });
+            const position = readStremioResumePosition(captureStremioPlayback(snapshot.data));
+            await vi.advanceTimersByTimeAsync(3750);
+            await expect(position).resolves.toMatchObject({ seconds: 864 });
+            expect(meta.fetchVideoIds).toHaveBeenCalledOnce();
+        } finally {
+            timeout.mockRestore();
+            vi.useRealTimers();
+        }
+    });
+
     it("resumes a native temporary item even though it is outside the saved library", async () => {
         vi.mocked(api.getLibraryItem).mockResolvedValue({ ...resumeItem, temp: true, removed: true });
         await expect(readStremioResumePosition(resumeSnapshot())).resolves.toMatchObject({ seconds: 864 });

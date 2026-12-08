@@ -234,7 +234,7 @@ function resumeInProgress(snapshot: StremioPlaybackSnapshot): boolean {
 
     const attempt: ResumeAttempt = { snapshot, key, mode, revision, abort: new AbortController() };
     pendingResume = attempt;
-    const signal = AbortSignal.any([attempt.abort.signal, AbortSignal.timeout(3_000)]);
+    const signal = attempt.abort.signal;
 
     void readStremioResumePosition(snapshot, signal)
         .then((point) => {

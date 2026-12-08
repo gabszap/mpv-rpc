@@ -29,6 +29,8 @@ import { fetchCinemetaLibraryPreview, fetchVideoIds } from "./meta";
 import { getStremioPlaybackSettings } from "./settings";
 
 const SYNC_LOG_PATH = path.join(process.cwd(), ".anime_cache", "stremio_sync_log.txt");
+const RESUME_LIBRARY_TIMEOUT_MS = 3_000;
+const RESUME_CATALOG_TIMEOUT_MS = 5_000;
 
 export function appendSyncLog(entry: Record<string, unknown>): void {
     if (!config.debug) {
@@ -697,24 +699,27 @@ function isStremioResumeDurationCompatible(remoteSeconds: number, localSeconds: 
 
 export async function readStremioResumePosition(
     snapshot: StremioPlaybackSnapshot,
-    signal = AbortSignal.timeout(3_000),
+    signal: AbortSignal = new AbortController().signal,
 ): Promise<StremioResumePoint | null> {
     if (config.syncDryRun || signal.aborted || !isStremioResumeCurrent(snapshot)) return null;
     const identity = getCanonicalStremioIdentity(snapshot.context, snapshot.data);
     const auth = getStremioAuth();
     if (!auth || !identity?.videoId || !identity.context.type || auth.authKey !== snapshot.authKey) return null;
     const { context, videoId } = identity;
-    if (!(await verifyCredential(auth, signal)) || signal.aborted || !isStremioResumeCurrent(snapshot)) return null;
+    const librarySignal = AbortSignal.any([signal, AbortSignal.timeout(RESUME_LIBRARY_TIMEOUT_MS)]);
+    if (!(await verifyCredential(auth, librarySignal)) || librarySignal.aborted || !isStremioResumeCurrent(snapshot))
+        return null;
 
-    const item = await getLibraryItem(context.libraryItemId, auth.authKey, signal);
-    if (signal.aborted || !isStremioResumeCurrent(snapshot)) return null;
+    const item = await getLibraryItem(context.libraryItemId, auth.authKey, librarySignal);
+    if (librarySignal.aborted || !isStremioResumeCurrent(snapshot)) return null;
+    const catalogSignal = AbortSignal.any([signal, AbortSignal.timeout(RESUME_CATALOG_TIMEOUT_MS)]);
     let historyVideoIds: string[] | null = null;
     if (config.stremio.history) {
         const history = getSessionHistory(context);
         if (!history.hasObservedVideo(videoId)) {
             historyVideoIds = context.catalogVideoIds ?? null;
             if (!historyVideoIds && item?.state?.watched && context.type === "series") {
-                historyVideoIds = await readWatchedVideoIds(context, signal);
+                historyVideoIds = await readWatchedVideoIds(context, catalogSignal);
             }
             if (signal.aborted || !isStremioResumeCurrent(snapshot)) return null;
             if (config.stremio.history) observeLibraryHistory(history, context, item, videoId, historyVideoIds);
@@ -731,9 +736,19 @@ export async function readStremioResumePosition(
     if (timeOffset / 1000 >= snapshot.data.duration) return null;
 
     if (context.type === "series" && typeof watched === "string" && watched) {
-        const videoIds = historyVideoIds ?? (await readWatchedVideoIds(context, signal));
+        const videoIds = historyVideoIds ?? (await readWatchedVideoIds(context, catalogSignal));
+        if (signal.aborted || !isStremioResumeCurrent(snapshot)) return null;
         const index = videoIds?.indexOf(videoId) ?? -1;
-        if (!videoIds || index < 0 || signal.aborted || !isStremioResumeCurrent(snapshot)) return null;
+        if (!videoIds || index < 0 || catalogSignal.aborted) {
+            appendSyncLog({
+                step: "resume",
+                result: "skipped",
+                reason: catalogSignal.aborted ? "catalog-timeout" : "catalog-unavailable",
+                diagnosticId: context.diagnosticId,
+                videoId,
+            });
+            return null;
+        }
         try {
             if (alignWatched(watched, videoIds)[index]) return null;
         } catch {
