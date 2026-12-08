@@ -1084,7 +1084,7 @@
     }
     return container;
   }
-  function showToast(message, type = "info", duration = TOAST_DURATION) {
+  function showToast(message, type = "info") {
     const container = getToastContainer();
     const color = type === "error" ? "#ef4444" : type === "success" ? "#22c55e" : "#3b82f6";
     const toasts = container.querySelectorAll(".stremio-mpv-toast");
@@ -1126,7 +1126,7 @@
       document.head.appendChild(style);
     }
     container.prepend(toast);
-    const timer = setTimeout(() => dismissToast(toast), duration);
+    const timer = setTimeout(() => dismissToast(toast), TOAST_DURATION);
     toast._dismissTimer = timer;
   }
   function dismissToast(toast) {
@@ -1135,6 +1135,44 @@
     clearTimeout(toast._dismissTimer);
     toast.style.animation = "mpv-toast-out 0.2s ease forwards";
     toast.addEventListener("animationend", () => toast.remove(), { once: true });
+  }
+  function showResumeDialog() {
+    if (document.getElementById("stremio-mpv-resume-dialog")) return;
+    const dialog = document.createElement("dialog");
+    dialog.id = "stremio-mpv-resume-dialog";
+    dialog.setAttribute("aria-labelledby", "stremio-mpv-resume-title");
+    dialog.setAttribute("aria-describedby", "stremio-mpv-resume-message");
+    dialog.innerHTML = `
+        <style>
+            #stremio-mpv-resume-dialog {
+                position: fixed; inset: 0; margin: auto;
+                width: min(420px, calc(100vw - 32px)); height: max-content;
+                max-width: none; max-height: calc(100vh - 32px);
+                box-sizing: border-box; overflow: auto; padding: 24px;
+                background: #181621; color: #eee; color-scheme: dark;
+                border: 1px solid rgba(139, 92, 246, 0.4); border-radius: 16px;
+                box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5);
+                font-family: 'Roboto', sans-serif;
+            }
+            #stremio-mpv-resume-dialog::backdrop { background: rgba(0, 0, 0, 0.55); }
+            #stremio-mpv-resume-title { margin: 0 0 12px; font-size: 20px; color: #eee; }
+            #stremio-mpv-resume-message { margin: 0; font-size: 14px; line-height: 1.5; color: #ccc; }
+            #stremio-mpv-resume-dialog form { display: flex; justify-content: flex-end; margin: 18px 0 0; }
+            #stremio-mpv-resume-dialog button {
+                padding: 10px 18px; border: 0; border-radius: 8px;
+                background: #8b5cf6; color: #fff; cursor: pointer;
+                font-family: inherit; font-size: 14px; font-weight: 600;
+            }
+            #stremio-mpv-resume-dialog button:hover { background: #7c3aed; }
+            #stremio-mpv-resume-dialog button:focus-visible { outline: 2px solid #c4b5fd; outline-offset: 3px; }
+        </style>
+        <h2 id="stremio-mpv-resume-title">Resume from Stremio</h2>
+        <p id="stremio-mpv-resume-message">If a saved position is available, choose <strong>1, 2 or 3</strong> in the MPV-RPC terminal and press Enter. The console gives you 30 seconds to decide.</p>
+        <form method="dialog"><button type="submit" autofocus>Got it</button></form>
+    `;
+    dialog.addEventListener("close", () => dialog.remove(), { once: true });
+    document.body.appendChild(dialog);
+    dialog.showModal();
   }
   function showNowPlayingWidget(title) {
     const existing = document.getElementById("mpv-now-playing");
@@ -1511,11 +1549,7 @@
       if (!isCurrent()) return;
       showToast(`Opening ${playlist.length} item(s) in MPV`, "success");
       if (profileBound && content.stremioSettings.resume === "ask") {
-        showToast(
-          "Resume from Stremio: if a saved position is available, choose in the MPV-RPC terminal within 30 seconds.",
-          "info",
-          1e4
-        );
+        showResumeDialog();
       }
       showNowPlayingWidget(playlist[0].title || content.name || "Unknown Video");
     } catch (error) {

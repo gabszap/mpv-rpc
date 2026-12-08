@@ -13,7 +13,7 @@ import { readActiveStremioProfile, sameStremioProfile } from "./profile-auth.js"
 import { readStremioPreferences, settings } from "./settings.js";
 import { buildStreamUrl, fetchStreamList, mapWithConcurrency, STREAM_FETCH_CONCURRENCY } from "./stream-fetch.js";
 import { extractReleaseGroup, findBestStream } from "./stream-selection.js";
-import { notify, showNowPlayingWidget, showToast } from "./toasts.js";
+import { notify, showNowPlayingWidget, showResumeDialog, showToast } from "./toasts.js";
 import { isRealImdbId, parseCurrentURL } from "./url-parser.js";
 
 const metadata = createStremioMetadataResolver({
@@ -107,11 +107,7 @@ export async function handleMPVClick(e) {
         if (!isCurrent()) return;
         showToast(`Opening ${playlist.length} item(s) in MPV`, "success");
         if (profileBound && content.stremioSettings.resume === "ask") {
-            showToast(
-                "Resume from Stremio: if a saved position is available, choose in the MPV-RPC terminal within 30 seconds.",
-                "info",
-                10000,
-            );
+            showResumeDialog();
         }
         showNowPlayingWidget(playlist[0].title || content.name || "Unknown Video");
     } catch (error) {

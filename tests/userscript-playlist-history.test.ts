@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { handleMPVClick } from "../stremio-mpv-bridge/userscript/src/playback.js";
-import { showToast } from "../stremio-mpv-bridge/userscript/src/toasts.js";
+import { showResumeDialog } from "../stremio-mpv-bridge/userscript/src/toasts.js";
 
 const bridge = vi.hoisted(() => ({
     checkServer: vi.fn(async () => true),
@@ -14,6 +14,7 @@ vi.mock("../stremio-mpv-bridge/userscript/src/config-modal.js", () => ({ createC
 vi.mock("../stremio-mpv-bridge/userscript/src/toasts.js", () => ({
     notify: vi.fn(),
     showNowPlayingWidget: vi.fn(),
+    showResumeDialog: vi.fn(),
     showToast: vi.fn(),
 }));
 vi.mock("../stremio-mpv-bridge/userscript/src/logging.js", () => ({ log: vi.fn() }));
@@ -102,8 +103,7 @@ describe("userscript history playlist", () => {
         }
         expect(bridge.sendToMPV).toHaveBeenCalledOnce();
         expect(bridge.sendToMPV.mock.calls[0][0].map((item: { episode: number }) => item.episode)).toEqual(expected);
-        const notified = vi.mocked(showToast).mock.calls.some(([text]) => text.includes("MPV-RPC terminal"));
-        expect(notified).toBe(hint ?? false);
+        expect(showResumeDialog).toHaveBeenCalledTimes(hint ? 1 : 0);
     });
 
     it("uses the addon catalog's exact Kitsu ids when the stream addon offers no metadata", async () => {
