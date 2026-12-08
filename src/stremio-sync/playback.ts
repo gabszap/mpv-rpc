@@ -167,6 +167,17 @@ export async function chooseStremioResume(id: number, choice: StremioResumeChoic
     return applyResume(attempt, choice === "start" ? 0 : attempt.offer.point.seconds);
 }
 
+export function getPendingStremioResumeOfferId(): number | undefined {
+    return pendingResume?.offer?.id;
+}
+
+function formatResumeTime(seconds: number): string {
+    const total = Math.max(0, Math.round(seconds));
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor(total / 60) % 60;
+    return [hours, minutes, total % 60].map((part) => String(part).padStart(2, "0")).join(":");
+}
+
 function offerResume(attempt: ResumeAttempt, point: StremioResumePoint): void {
     const id = ++nextResumeChoiceId;
     const timer = setTimeout(() => {
@@ -176,12 +187,14 @@ function offerResume(attempt: ResumeAttempt, point: StremioResumePoint): void {
     }, RESUME_CHOICE_TIMEOUT_MS);
     timer.unref();
     attempt.offer = { id, point, timer };
-    const local = Math.round(attempt.snapshot.data.time_pos);
+    const saved = formatResumeTime(point.seconds);
+    const local = formatResumeTime(attempt.snapshot.data.time_pos);
     console.log(
-        `[Stremio] Saved position: ${Math.round(point.seconds)}s. MPV opened at ${local}s. Choose within 30 seconds:\n` +
-            `  resume ${id} stremio  Resume from Stremio\n` +
-            `  resume ${id} local    Keep MPV playback\n` +
-            `  resume ${id} start    Start from the beginning`,
+        `[Stremio] Saved position: ${saved}. MPV opened at ${local}. Choose within 30 seconds:\n` +
+            `  1. Resume from Stremio (${saved})\n` +
+            `  2. Keep MPV playback (${local})\n` +
+            "  3. Start from the beginning\n" +
+            "  Type 1, 2 or 3 and press Enter.",
     );
 }
 

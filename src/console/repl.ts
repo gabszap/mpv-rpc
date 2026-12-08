@@ -19,6 +19,8 @@ import {
     setSeriesNameOverride,
 } from "./types";
 
+const STREMIO_RESUME_CHOICES = ["stremio", "local", "start"] as const;
+
 /**
  * Console REPL for manual title override commands
  */
@@ -29,7 +31,7 @@ export class ConsoleRepl extends EventEmitter {
     private isPromptActive = false;
     private promptTimer: NodeJS.Timeout | null = null;
 
-    constructor() {
+    constructor(private readonly getResumeOfferId: () => number | undefined = () => undefined) {
         super();
 
         this.rl = readline.createInterface({
@@ -95,6 +97,15 @@ export class ConsoleRepl extends EventEmitter {
         const trimmed = input.trim();
 
         if (!trimmed) {
+            this.rl.prompt();
+            return;
+        }
+
+        const numberedChoice = /^[1-3]$/.test(trimmed) ? STREMIO_RESUME_CHOICES[Number(trimmed) - 1] : undefined;
+        if (numberedChoice) {
+            const id = this.getResumeOfferId();
+            if (id !== undefined) this.emit("resumeChoice", id, numberedChoice);
+            else console.log("[Stremio] There is no active resume offer");
             this.rl.prompt();
             return;
         }
@@ -334,7 +345,8 @@ export class ConsoleRepl extends EventEmitter {
         console.log("  clear-series (cs)          Remove the series name override");
         console.log("  clear-all (ca)             Remove all overrides");
         console.log("  status (st)                Show current state and active overrides");
-        console.log("  resume <id> <choice>       Choose stremio, local or start for a Stremio resume offer");
+        console.log("  1 / 2 / 3                  Answer the active Stremio resume offer");
+        console.log("  resume <id> <choice>       Answer a specific offer with stremio, local or start");
         console.log("  help (?)                   Show this message");
         console.log("  reload                      Re-read .env and apply config changes live");
         console.log("                              (reconnects services, restarts loop if needed)\n");
