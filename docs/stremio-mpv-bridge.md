@@ -262,6 +262,8 @@ If your bridge is not on `9632`, edit that value in `stremio-mpv-bridge/stremio-
 3) Click the MPV button (or press the shortcut).
 4) MPV opens with a temporary `.m3u` playlist.
 
+To open a specific HTTP(S) stream, right-click it on the episode page and choose **Play in MPV**. The bridge opens that stream as the first item and uses the selected episode for sync, resume and Auto-Fetch.
+
 To use your own stream URL, select the episode in Stremio Web, open **Advanced → Direct Link**, paste the URL, and check **This link is the selected Stremio episode**. Click **Open** to play your URL using the verified episode and active profile. The opening has one playlist item and uses the configured preferences for Stremio sync, resume and Auto-Fetch. Leave the option unchecked for standalone playback.
 
 <a id="en-troubleshooting"></a>
@@ -642,6 +644,8 @@ Se seu bridge não estiver na porta `9632`, edite esse valor em `stremio-mpv-bri
 2) Escolha um episódio no Stremio Web.
 3) Clique no botão do MPV (ou use o atalho).
 4) O MPV abre com uma playlist `.m3u` temporária.
+
+Para abrir um stream HTTP(S) específico, clique nele com o botão direito na página do episódio e escolha **Play in MPV**. O bridge abre esse stream como primeiro item e usa o episódio selecionado para sincronização, retomada e Auto-Fetch.
 
 Para usar seu próprio link de vídeo, selecione o episódio no Stremio Web, abra **Advanced → Direct Link**, cole o endereço e marque **This link is the selected Stremio episode**. Clique em **Open** para abrir seu link com o episódio verificado e o perfil ativo. A playlist inicial tem um item e segue as preferências de sincronização, retomada e Auto-Fetch. Deixe a opção desmarcada para abrir um link avulso.
 

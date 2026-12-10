@@ -13,11 +13,13 @@ import { log } from "./logging.js";
 import { handleMPVClick } from "./playback.js";
 import { resolveProviderName } from "./providers.js";
 import { settings } from "./settings.js";
+import { installStreamContextMenu } from "./stream-menu.js";
 import { notify, showBridgeConnectedToast } from "./toasts.js";
 import { isDetailRoute } from "./url-parser.js";
 
 async function init() {
     const version = GM_info.script.version;
+    installStreamContextMenu();
 
     // Resolve provider names asynchronously for logging
     const activeProviders = settings.providers.filter((p) => p.enabled && p.url);
