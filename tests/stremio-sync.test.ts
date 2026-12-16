@@ -2045,4 +2045,85 @@ describe("Stremio sync MVP", () => {
         const [updatedItem] = vi.mocked(api.putLibraryItem).mock.calls[0];
         expect(updatedItem.state?.watched).toBe("existing-watched");
     });
+
+    it("marks watched after Stremio catalog shifts from newly added season 0 specials", async () => {
+        const previousWatched = encodeWatched({
+            anchorVideoId: "tt1234567:1:2",
+            anchorLength: 3,
+            watchedEpisodes: [false, true, true, false],
+        });
+        const shiftedCatalog = ["tt1234567:0:1", "tt1234567:0:2", "tt1234567:1:1", "tt1234567:1:2", "tt1234567:1:3"];
+        mockPlaybackContext({
+            libraryItemId: "mal:63382",
+            seriesId: "mal:63382",
+            imdbId: "tt1234567",
+            videoId: "tt1234567:1:3",
+            name: "Example",
+            type: "series",
+            season: 1,
+            episode: 3,
+            episodesInSeason: 3,
+            mappingVerified: true,
+            catalogVideoIds: shiftedCatalog,
+            sessionId: TEST_AUTH.sessionId,
+            accountId: createHash("sha256").update(TEST_AUTH.authKey).digest("hex"),
+        });
+        vi.mocked(api.getLibraryItem).mockResolvedValue({
+            _id: "mal:63382",
+            _mtime: "2026-03-15T10:00:00.000Z",
+            state: {
+                timeWatched: 0,
+                overallTimeWatched: 1000,
+                timesWatched: 0,
+                flaggedWatched: 0,
+                video_id: "tt1234567:1:3",
+                watched: previousWatched,
+            },
+        });
+
+        await expect(
+            trySyncStremio(
+                createMpvData({
+                    filename: "Example S01E03.mkv",
+                    episode: 3,
+                    percent_pos: 95,
+                }),
+            ),
+        ).resolves.toEqual({
+            status: "synced",
+            libraryItemId: "mal:63382",
+        });
+
+        const [updatedItem] = vi.mocked(api.putLibraryItem).mock.calls[0];
+        expect(updatedItem.state?.watched).toBe(
+            encodeWatched({
+                anchorVideoId: "tt1234567:1:3",
+                anchorLength: 5,
+                watchedEpisodes: [false, false, true, true, true],
+            }),
+        );
+    });
+
+    it("logs a deduplicated warning when marking watched fails", async () => {
+        const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            const videoIds = ["tt1234567:1:1", "tt1234567:1:2"];
+            vi.mocked(meta.fetchVideoIds).mockResolvedValue(videoIds);
+            vi.mocked(api.getLibraryItem).mockResolvedValue({
+                _id: "tt1234567",
+                _mtime: "2026-03-15T10:00:00.000Z",
+                state: {
+                    watched: "tt1234567:1:99:99:eJyTZwAAAEAAIA==",
+                },
+            });
+
+            await trySyncStremio(createMpvData({ percent_pos: 90, time_pos: 1350 }));
+            await trySyncStremio(createMpvData({ percent_pos: 95, time_pos: 1425 }), { flush: true });
+
+            expect(warnSpy).toHaveBeenCalledTimes(1);
+            expect(warnSpy.mock.calls[0]?.[0]).toContain("Could not mark tt1234567:1:2 as watched");
+        } finally {
+            warnSpy.mockRestore();
+        }
+    });
 });

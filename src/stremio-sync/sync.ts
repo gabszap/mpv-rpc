@@ -77,6 +77,7 @@ const lastProgressSyncByLibraryItem = new Map<string, number>();
 const lastSyncedProgressByPlaybackIdentity = new Map<string, string>();
 const lastProgressIntervalSkipByPlaybackIdentity = new Map<string, string>();
 const watchedMarkByLibraryVideoId = new Set<string>();
+const loggedWatchedErrors = new Set<string>();
 const dryRunContinueWatchingMilestonesByIdentity = new Map<string, Set<number>>();
 const dryRunCreationTargets = new Set<string>();
 const confirmedMtimeByItem = new Map<string, string | undefined>();
@@ -210,11 +211,17 @@ function cloneLibraryItemWithWatchedMark(
             },
         };
     } catch (error) {
+        const reason = error instanceof Error ? error.message : "unknown";
         appendSyncLog({
             step: "watched-error",
-            reason: error instanceof Error ? error.message : "unknown",
+            reason,
             timestamp: nowTimestamp(),
         });
+        const errorKey = JSON.stringify([profileItemKey(context), context.sessionId, videoId, reason]);
+        if (!loggedWatchedErrors.has(errorKey)) {
+            loggedWatchedErrors.add(errorKey);
+            console.warn(`[Stremio] Could not mark ${videoId} as watched for ${context.libraryItemId}: ${reason}`);
+        }
         return { changed: false, item };
     }
 }
@@ -1182,6 +1189,7 @@ export function resetStremioSyncStateForTests(): void {
     lastSyncedProgressByPlaybackIdentity.clear();
     lastProgressIntervalSkipByPlaybackIdentity.clear();
     watchedMarkByLibraryVideoId.clear();
+    loggedWatchedErrors.clear();
     dryRunContinueWatchingMilestonesByIdentity.clear();
     dryRunCreationTargets.clear();
     confirmedMtimeByItem.clear();

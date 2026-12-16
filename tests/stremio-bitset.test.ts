@@ -232,11 +232,57 @@ describe("Stremio watched bitset helpers", () => {
             });
         });
 
-        it("refuses to guess which episodes moved when an old catalog is unavailable", () => {
-            const oldIds = Array.from({ length: 9 }, (_, i) => `tt2934286:1:${i + 1}`);
-            const videoIds = [...oldIds.slice(0, 2), "tt2934286:1:0", ...oldIds.slice(2)];
-            const upstream = "tt2934286:1:5:5:eJyTZwAAAEAAIA==";
-            expect(() => markEpisodeWatched(upstream, 10, "tt2934286:1:9", videoIds)).toThrow("previous catalog");
+        it("realigns upstream watched data by anchor offset when specials are inserted without a previous catalog", () => {
+            const oldSpecials = Array.from({ length: 14 }, (_, i) => `tt41296544:0:${i + 1}`);
+            const episodes = Array.from({ length: 25 }, (_, i) => `tt41296544:1:${i + 1}`);
+            const oldIds = [...oldSpecials, ...episodes];
+            const upstream = encodeWatched({
+                anchorVideoId: "tt41296544:1:6",
+                anchorLength: 20,
+                watchedEpisodes: oldIds.map((_, i) => i >= 14 && i <= 19),
+            });
+
+            const currentIds = [...oldSpecials, "tt41296544:0:15", ...episodes];
+            const marked = markEpisodeWatched(upstream, currentIds.length, "tt41296544:1:7", currentIds);
+            expect(marked.changed).toBe(true);
+            const decoded = decodeWatched(marked.watched, currentIds.length);
+            expect(decoded.anchorVideoId).toBe("tt41296544:1:7");
+            expect(decoded.anchorLength).toBe(22);
+            expect(currentIds.filter((_, i) => decoded.watchedEpisodes[i])).toEqual([
+                "tt41296544:1:1",
+                "tt41296544:1:2",
+                "tt41296544:1:3",
+                "tt41296544:1:4",
+                "tt41296544:1:5",
+                "tt41296544:1:6",
+                "tt41296544:1:7",
+            ]);
+        });
+
+        it("realigns upstream watched data by negative anchor offset when an unwatched special is removed", () => {
+            const upstream = encodeWatched({
+                anchorVideoId: "tt41296544:1:2",
+                anchorLength: 4,
+                watchedEpisodes: [false, false, true, true, false],
+            });
+            const currentIds = ["tt41296544:0:1", "tt41296544:1:1", "tt41296544:1:2", "tt41296544:1:3"];
+            const marked = markEpisodeWatched(upstream, currentIds.length, "tt41296544:1:3", currentIds);
+            const decoded = decodeWatched(marked.watched, currentIds.length);
+            expect(decoded.anchorVideoId).toBe("tt41296544:1:3");
+            expect(decoded.anchorLength).toBe(4);
+            expect(decoded.watchedEpisodes).toEqual([false, true, true, true]);
+        });
+
+        it("refuses to shift watched data when a negative offset would discard watched history", () => {
+            const upstream = encodeWatched({
+                anchorVideoId: "tt2934286:1:3",
+                anchorLength: 4,
+                watchedEpisodes: [true, false, false, true],
+            });
+            const currentIds = ["tt2934286:1:1", "tt2934286:1:2", "tt2934286:1:3", "tt2934286:1:4"];
+            expect(() => markEpisodeWatched(upstream, currentIds.length, "tt2934286:1:4", currentIds)).toThrow(
+                "discard history",
+            );
         });
 
         it("refuses to overwrite watched data when the anchor has disappeared", () => {
