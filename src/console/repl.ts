@@ -38,10 +38,11 @@ export class ConsoleRepl extends EventEmitter {
             prompt: "mpv-rpc> ",
         });
 
-        this.rl.on("line", this.handleCommand.bind(this));
-        this.rl.on("close", () => {
+        const handleLine = this.handleCommand.bind(this);
+        this.rl.on("line", handleLine);
+        this.rl.once("close", () => {
+            this.rl.off("line", handleLine);
             this.clearPromptTimer();
-            // Handle Ctrl+C gracefully
             this.emit("exit");
         });
 
@@ -134,7 +135,7 @@ export class ConsoleRepl extends EventEmitter {
                 case "exit":
                 case "quit":
                     this.handleExit();
-                    break;
+                    return;
                 case "reload":
                     this.handleReload(args);
                     break;
@@ -338,8 +339,7 @@ export class ConsoleRepl extends EventEmitter {
      */
     private handleExit(): void {
         console.log("[System] Exiting...");
-        this.rl.close();
-        this.emit("exit");
+        this.close();
     }
 
     /**

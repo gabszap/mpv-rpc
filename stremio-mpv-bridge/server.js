@@ -56,7 +56,7 @@ app.use(
 );
 
 app.get("/health", (_req, res) => {
-    res.json({ status: "ok", mpvPath: MPV_PATH });
+    res.json({ status: "ok", mpvPath: MPV_PATH, playbackProtocol: 1 });
 });
 
 const CONFIG_DIR = path.resolve(process.env.STREMIO_MPV_CONFIG_DIR || path.resolve(__dirname, "..", ".config"));
@@ -301,7 +301,7 @@ function parseCanonicalSeriesVideoId(value) {
 
     const season = Number.parseInt(match[2], 10);
     const episode = Number.parseInt(match[3], 10);
-    if (!Number.isInteger(season) || season < 1 || !Number.isInteger(episode) || episode < 1) {
+    if (!Number.isSafeInteger(season) || season < 0 || !Number.isSafeInteger(episode) || episode < 1) {
         return null;
     }
 
@@ -317,10 +317,6 @@ function buildTargetAutoFetchedVideoId(sourceContext, item, target) {
         const matchesImdb = !target.imdbId || itemCanonicalVideoId.imdbId === target.imdbId;
         if (matchesTarget && matchesImdb) {
             return itemVideoId;
-        }
-
-        if (target.imdbId && itemCanonicalVideoId.imdbId === target.imdbId) {
-            return `${target.imdbId}:${target.season}:${target.episode}`;
         }
 
         return null;
@@ -369,12 +365,15 @@ function buildAutoFetchedPlaybackContext(sourceContext, item) {
         season,
         episode,
     });
+    if (!videoId) return null;
     const context = {
         libraryItemId,
         seriesId: readNonEmptyString(sourceContext.seriesId) ?? libraryItemId,
         imdbId: realImdbId,
         videoId,
         name: readNonEmptyString(sourceContext.name),
+        nameSource: sourceContext.nameSource,
+        mappingVerified: sourceContext.mappingVerified,
         episodeTitle: readNonEmptyString(item.title),
         type: readNonEmptyString(sourceContext.type) ?? "series",
         season,
@@ -649,6 +648,7 @@ function normalizeBridgeConfig(config) {
         ...(sanitized.stremioMeta && typeof sanitized.stremioMeta === "object"
             ? { stremioMeta: sanitized.stremioMeta }
             : {}),
+        ...(isPlainObject(sanitized.stremioPlayback) ? { stremioPlayback: sanitized.stremioPlayback } : {}),
         ...(() => {
             const contexts = pruneAutoFetchedPlaybackContexts(sanitized.autoFetchedPlaybackContexts);
             return Object.keys(contexts).length > 0 ? { autoFetchedPlaybackContexts: contexts } : {};
@@ -720,17 +720,9 @@ function writeConfig(config) {
     fs.renameSync(tmpPath, CONFIG_PATH);
 }
 
-function saveStremioAuth(authKey) {
-    if (typeof authKey !== "string" || authKey.trim().length === 0) {
-        return false;
-    }
-
+function writeStremioTokens(tokenPayload) {
     ensureConfigDir();
 
-    const tokenPayload = {
-        authKey: authKey.trim(),
-        savedAt: new Date().toISOString(),
-    };
     const tmpPath = `${STREMIO_TOKEN_PATH}.tmp.${crypto.randomBytes(8).toString("hex")}`;
 
     fs.writeFileSync(tmpPath, JSON.stringify(tokenPayload, null, 4), { encoding: "utf-8", mode: 0o600 });
@@ -746,19 +738,55 @@ function saveStremioAuth(authKey) {
     } catch (_) {
         // Best effort only; Windows may not support POSIX permissions.
     }
-
-    return true;
 }
 
 function getExistingStremioAuth() {
     try {
         const raw = fs.readFileSync(STREMIO_TOKEN_PATH, "utf-8");
         const parsed = JSON.parse(raw);
-        return typeof parsed.authKey === "string" ? parsed.authKey : null;
+        return isPlainObject(parsed) ? parsed : null;
     } catch (_) {
         return null;
     }
 }
+
+function revokeStremioAuth(sessionId) {
+    const tokens = getExistingStremioAuth();
+    if (tokens?.sessionId !== sessionId || tokens.revoked === true) return;
+    writeStremioTokens({ sessionId, profileId: tokens.profileId, savedAt: tokens.savedAt, revoked: true });
+}
+
+function matchesMonitoredProfile(tokens, fingerprint) {
+    return fingerprint === hashAutoFetchedPlaybackIdentifier(JSON.stringify([tokens.profileId, tokens.authKey]));
+}
+
+app.post("/playback/profile", (req, res) => {
+    const { monitorId, fingerprint } = req.body ?? {};
+    const tokens = getExistingStremioAuth();
+    const changed =
+        typeof monitorId === "string" &&
+        tokens?.monitorId === monitorId &&
+        !tokens.revoked &&
+        !matchesMonitoredProfile(tokens, fingerprint);
+    res.json({ sessionId: changed ? tokens.sessionId : null });
+});
+
+app.post("/playback/revoke-auth", (req, res) => {
+    const { sessionId, monitorId, fingerprint } = req.body ?? {};
+    if (typeof sessionId !== "string" || !/^[a-f\d-]{36}$/.test(sessionId)) {
+        return res.status(400).json({ error: "A playback session ID is required" });
+    }
+    try {
+        const tokens = getExistingStremioAuth();
+        if (tokens?.monitorId && (monitorId !== tokens.monitorId || matchesMonitoredProfile(tokens, fingerprint))) {
+            return res.json({ success: true });
+        }
+        revokeStremioAuth(sessionId);
+        return res.json({ success: true });
+    } catch {
+        return res.status(500).json({ error: "Could not revoke playback authentication" });
+    }
+});
 
 function validateProvider(p) {
     if (typeof p !== "object" || p === null || Array.isArray(p)) {
@@ -815,6 +843,8 @@ function validateStremioMeta(meta) {
         libraryItemId: "string",
         videoId: "string",
         name: "string",
+        nameSource: "string",
+        mappingVerified: "boolean",
         episodeTitle: "string",
         season: "number",
         episode: "number",
@@ -853,7 +883,7 @@ function sanitizeStremioContext(context) {
     }
 
     for (const field of numberFields) {
-        if (typeof context[field] === "number" && Number.isInteger(context[field]) && context[field] > 0) {
+        if (Number.isSafeInteger(context[field]) && context[field] >= (field === "season" ? 0 : 1)) {
             sanitized[field] = context[field];
         }
     }
@@ -867,6 +897,8 @@ function sanitizeStremioContext(context) {
     if (context.episodesInSeason === null) {
         sanitized.episodesInSeason = null;
     }
+    if (context.nameSource === "metadata-by-id") sanitized.nameSource = context.nameSource;
+    if (context.mappingVerified === true) sanitized.mappingVerified = true;
 
     sanitized.savedAt = new Date().toISOString();
 
@@ -881,8 +913,7 @@ app.post("/config", (req, res) => {
     }
 
     // Strict top-level key + type allowlist. Any unknown key is rejected so
-    // the bridge never accepts arbitrary fields. `stremioMeta` may be null
-    // (means clear); it is validated by validateStremioMeta below.
+    // Older userscripts may still send stremioMeta alongside settings.
     const allowedTopLevel = {
         providers: "array",
         stremioMeta: "object",
@@ -959,10 +990,7 @@ app.post("/config", (req, res) => {
     }
 
     const existing = withoutSensitiveConfigFields(readConfig());
-    const configBody = withoutSensitiveConfigFields(body);
-    if (sanitizedStremioMeta) {
-        configBody.stremioMeta = sanitizedStremioMeta.value;
-    }
+    const { stremioMeta: _legacyContext, ...configBody } = withoutSensitiveConfigFields(body);
     const merged = normalizeBridgeConfig({ ...existing, ...configBody });
 
     // writeConfig uses a tmp file + rename (atomic on the same filesystem).
@@ -974,18 +1002,6 @@ app.post("/config", (req, res) => {
     } catch (writeErr) {
         console.error("[MPV Bridge] Failed to write config:", writeErr.message);
         return res.status(500).json({ error: "Failed to save config" });
-    }
-
-    // Persist Stremio auth token if provided (consolidates /play auth handling).
-    // The /play handler also persists it, so calling saveStremioAuth here is idempotent.
-    if (typeof body.stremioAuth === "string" && body.stremioAuth.trim().length > 0) {
-        const trimmedAuth = body.stremioAuth.trim();
-        const existingAuth = getExistingStremioAuth();
-        if (existingAuth !== trimmedAuth) {
-            if (saveStremioAuth(trimmedAuth)) {
-                console.log("[MPV Bridge] Synced Stremio auth token from /config");
-            }
-        }
     }
 
     if (process.env.DEBUG) {
@@ -1006,15 +1022,100 @@ function buildMpvPlaylist(items) {
     ].join("\n");
 }
 
+function getSessionContexts(rawContext, items) {
+    const context = sanitizeStremioContext(rawContext).value;
+    if (!context) return {};
+    const { libraryItemId, seriesId, imdbId, videoId, season, episode, type } = context;
+    if (!libraryItemId || libraryItemId !== seriesId || !videoId || !["series", "movie"].includes(type)) return {};
+    const canonical = parseCanonicalSeriesVideoId(videoId);
+    if (imdbId) {
+        if (seriesId.startsWith("tt") && seriesId !== imdbId) return {};
+        if (
+            type === "series" &&
+            (!canonical || canonical.imdbId !== imdbId || canonical.season !== season || canonical.episode !== episode)
+        )
+            return {};
+        if (type === "movie" && videoId !== imdbId) return {};
+    } else if (
+        type !== "series" ||
+        season === undefined ||
+        !episode ||
+        (videoId !== `${seriesId}:${season}:${episode}` &&
+            !(seriesId.startsWith("kitsu:") && season === 1 && videoId === `${seriesId}:${episode}`))
+    ) {
+        return {};
+    }
+
+    if (!context.nameSource) delete context.name;
+    const entries = {};
+    for (const [index, item] of items.entries()) {
+        const itemSeason = Number.isSafeInteger(item.season) && item.season >= 0 ? item.season : null;
+        const itemEpisode = readPositiveIntegerValue(item.episode);
+        const hash = hashAutoFetchedPlaybackIdentifier(item.url);
+        if (Object.hasOwn(entries, hash)) {
+            entries[hash] = null;
+            continue;
+        }
+        if (item.streamId && item.streamId !== (imdbId || seriesId)) continue;
+        if (item.imdbId && item.imdbId !== imdbId) continue;
+        if (index === 0) {
+            if ((itemSeason !== null && itemSeason !== season) || (itemEpisode && itemEpisode !== episode)) return {};
+            entries[hash] = context;
+        } else if (type === "series" && item.streamId && itemSeason !== null && itemEpisode) {
+            const itemVideoId =
+                seriesId.startsWith("kitsu:") && !imdbId
+                    ? `${seriesId}:${itemEpisode}`
+                    : `${imdbId || seriesId}:${itemSeason}:${itemEpisode}`;
+            entries[hash] = {
+                ...context,
+                season: itemSeason,
+                episode: itemEpisode,
+                videoId: itemVideoId,
+                episodeTitle: undefined,
+                episodesInSeason: itemSeason === season ? context.episodesInSeason : null,
+            };
+        }
+    }
+    return entries;
+}
+
+function updatePlaybackSession(sessionId, update) {
+    const config = readConfig();
+    const session = config.stremioPlayback;
+    if (session?.sessionId !== sessionId) return false;
+    config.stremioPlayback = { ...session, ...update };
+    writeConfig(config);
+    return true;
+}
+
+function getCatalogVideoIds(context, entries) {
+    const ids = context?.catalogVideoIds;
+    if (
+        !Array.isArray(ids) ||
+        ids.length > 10_000 ||
+        !ids.every((id) => typeof id === "string" && id.length > 0 && id.length <= 128) ||
+        new Set(ids).size !== ids.length
+    )
+        return null;
+    return Object.values(entries).some((entry) => entry?.videoId && ids.includes(entry.videoId)) ? ids : null;
+}
+
 app.post("/play", (req, res) => {
-    const { playlist, urls, contentTitle, args, stremioAuth, stremioContext } = req.body;
-    const items = playlist || (urls ? urls.map((u) => ({ url: u, title: contentTitle })) : []);
+    const { playlist, urls, contentTitle, args, stremioAuth, stremioProfileId, stremioProfileMonitor, stremioContext } =
+        req.body;
+    const items = playlist || (Array.isArray(urls) ? urls.map((u) => ({ url: u, title: contentTitle })) : []);
 
     if (
         !items ||
         !Array.isArray(items) ||
         items.length === 0 ||
-        !items.every((item) => item?.url && typeof item.url === "string" && item.url.trim().length > 0)
+        !items.every(
+            (item) =>
+                typeof item?.url === "string" &&
+                item.url.trim().length > 0 &&
+                !/[\r\n]/.test(item.url) &&
+                (item.title == null || typeof item.title === "string"),
+        )
     ) {
         return res.status(400).json({ error: "Playlist or URLs array with valid urls is required" });
     }
@@ -1034,13 +1135,14 @@ app.post("/play", (req, res) => {
                 const decoded = decodeURIComponent(item.url);
                 displayTitle = decoded.split("/").pop().split("?")[0];
             } catch (_e) {
-                displayTitle = item.url.substring(0, 50);
+                displayTitle = "Stream";
             }
         }
         item.title = displayTitle; // Save it back so the M3U gets the clean title
         console.log(`  [${i + 1}] ${displayTitle}`);
     });
 
+    const sessionId = crypto.randomUUID();
     try {
         const mpvArgs = ["--force-window=immediate", "--keep-open=yes"];
 
@@ -1063,6 +1165,24 @@ app.post("/play", (req, res) => {
             return res.status(500).json({ error: "Failed to write playlist file" });
         }
 
+        const existing = readConfig();
+        delete existing.stremioMeta;
+        delete existing.autoFetchedPlaybackContexts;
+        const entries = getSessionContexts(stremioContext, items);
+        existing.stremioPlayback = {
+            version: 1,
+            sessionId,
+            status: "pending",
+            entries,
+            catalogVideoIds: getCatalogVideoIds(stremioContext, entries),
+        };
+        try {
+            writeConfig(existing);
+        } catch {
+            fs.unlinkSync(tmpPath);
+            return res.status(500).json({ error: "Failed to prepare playback session" });
+        }
+
         // The bridge supplies the complete playlist. Do not let MPV scan the temp directory
         // (a TypeScript .ts file there can be mistaken for a transport-stream video).
         // Keep this after custom arguments so directory autoload cannot override it.
@@ -1079,7 +1199,21 @@ app.post("/play", (req, res) => {
             try {
                 fs.unlinkSync(tmpPath);
             } catch (_) {}
-            // Note: response already sent if error fires after response
+            try {
+                updatePlaybackSession(sessionId, { status: "failed" });
+            } catch {
+                console.warn(`[MPV Bridge] Could not close failed session ${sessionId}`);
+            }
+        });
+        mpvProcess.once("exit", () => {
+            try {
+                fs.unlinkSync(tmpPath);
+            } catch {}
+            try {
+                updatePlaybackSession(sessionId, { status: "ended" });
+            } catch {
+                console.warn(`[MPV Bridge] Could not close playback session ${sessionId}`);
+            }
         });
 
         mpvProcess.unref();
@@ -1087,40 +1221,71 @@ app.post("/play", (req, res) => {
         console.log(`[MPV Bridge] MPV started with PID: ${mpvProcess.pid}`);
         console.log(`[MPV Bridge] Playlist: ${tmpPath}`);
 
-        if (stremioAuth !== undefined && typeof stremioAuth === "string" && stremioAuth.trim().length > 0) {
+        let accountId = null;
+        let profileScope = null;
+        let authGeneration = null;
+        const authKey = readNonEmptyString(stremioAuth);
+        const profileId =
+            typeof stremioProfileId === "string" && /^[\w.:-]{1,128}$/.test(stremioProfileId) ? stremioProfileId : null;
+        const monitorId =
+            typeof stremioProfileMonitor === "string" && /^[a-f\d-]{36}$/.test(stremioProfileMonitor)
+                ? stremioProfileMonitor
+                : null;
+        if (authKey && profileId && Number.isInteger(mpvProcess.pid)) {
             try {
-                const existingAuth = getExistingStremioAuth();
-                if (existingAuth !== stremioAuth.trim()) {
-                    if (saveStremioAuth(stremioAuth)) {
-                        console.log("[MPV Bridge] Saved Stremio auth token to .config/.stremio_tokens.json");
-                    }
-                }
-                // If token is the same, don't log anything — it's already saved
-            } catch (tokenErr) {
-                console.error("[MPV Bridge] Failed to save Stremio auth token:", tokenErr.message);
+                const previous = getExistingStremioAuth();
+                const sameAuthorization =
+                    previous?.authKey === authKey && previous.profileId === profileId && !previous.revoked;
+                const generation =
+                    sameAuthorization && typeof previous.generation === "string"
+                        ? previous.generation
+                        : crypto.randomUUID();
+                writeStremioTokens({
+                    authKey,
+                    profileId,
+                    sessionId,
+                    generation,
+                    monitorId,
+                    savedAt: new Date().toISOString(),
+                });
+                accountId = hashAutoFetchedPlaybackIdentifier(authKey);
+                profileScope = hashAutoFetchedPlaybackIdentifier(profileId);
+                authGeneration = generation;
+            } catch {
+                console.warn(`[MPV Bridge] Could not bind Stremio authentication to session ${sessionId}`);
+            }
+        } else if (stremioProfileId === null) {
+            try {
+                const previousSessionId = getExistingStremioAuth()?.sessionId;
+                if (typeof previousSessionId === "string") revokeStremioAuth(previousSessionId);
+            } catch {
+                console.warn("[MPV Bridge] Could not revoke previous Stremio authentication");
             }
         }
 
-        // Replace stremioContext atomically so stale identity fields cannot survive between play requests.
-        if (stremioContext && typeof stremioContext === "object" && !Array.isArray(stremioContext)) {
-            try {
-                const sanitizedContext = sanitizeStremioContext(stremioContext);
-                if (sanitizedContext.error) {
-                    console.error("[MPV Bridge] Ignoring invalid stremioContext:", sanitizedContext.error);
-                } else {
-                    const existing = readConfig();
-                    existing.stremioMeta = sanitizedContext.value;
-                    writeConfig(existing);
-                }
-            } catch (cfgErr) {
-                console.error("[MPV Bridge] Failed to merge stremioContext into config:", cfgErr.message);
-            }
+        let profileBound = false;
+        try {
+            const status = Number.isInteger(mpvProcess.pid) ? "active" : "failed";
+            const activated = updatePlaybackSession(sessionId, {
+                status,
+                pid: mpvProcess.pid,
+                accountId,
+                profileScope,
+                authGeneration,
+            });
+            profileBound = activated && status === "active" && Boolean(profileScope);
+            console.log(`[MPV Bridge] /play session ${sessionId}: ${status}`);
+        } catch {
+            // Pending sessions are never used by sync or auto-fetch.
+            console.warn(`[MPV Bridge] Could not activate playback session ${sessionId}`);
         }
 
         res.json({
             success: true,
             message: `Opening ${items.length} item(s) in MPV`,
             pid: mpvProcess.pid,
+            sessionId,
+            profileBound,
         });
     } catch (error) {
         console.error("[MPV Bridge] Error opening MPV:", error.message);
@@ -1137,7 +1302,7 @@ app.post("/play", (req, res) => {
 async function httpGetWithRetry(url, { maxRetries = 2, delayMs = 1000, timeoutMs = 10000 } = {}) {
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
         if (attempt > 0) {
-            console.log(`[MPV Bridge] Retrying GET ${url} (attempt ${attempt + 1}/${maxRetries + 1})...`);
+            console.log(`[MPV Bridge] Retrying addon metadata request (attempt ${attempt + 1}/${maxRetries + 1})`);
             await new Promise((r) => setTimeout(r, delayMs));
         }
 
@@ -1153,14 +1318,14 @@ async function httpGetWithRetry(url, { maxRetries = 2, delayMs = 1000, timeoutMs
             clearTimeout(timer);
 
             if (response.status !== 200) {
-                console.log(`[MPV Bridge] GET ${url} returned status ${response.status}`);
+                console.log(`[MPV Bridge] Addon metadata returned HTTP ${response.status}`);
                 continue;
             }
 
             const data = await response.json();
             return data;
-        } catch (err) {
-            console.log(`[MPV Bridge] GET ${url} failed: ${err.message}`);
+        } catch {
+            console.log("[MPV Bridge] Addon metadata request failed");
             if (attempt === maxRetries) {
                 return null;
             }
@@ -1172,7 +1337,7 @@ async function httpGetWithRetry(url, { maxRetries = 2, delayMs = 1000, timeoutMs
 async function httpGetStreamPayload(url, { maxRetries = 2, delayMs = 1000, timeoutMs = 25000 } = {}) {
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
         if (attempt > 0) {
-            console.log(`[MPV Bridge] Retrying GET ${url} (attempt ${attempt + 1}/${maxRetries + 1})...`);
+            console.log(`[MPV Bridge] Retrying addon stream request (attempt ${attempt + 1}/${maxRetries + 1})`);
             await new Promise((r) => setTimeout(r, delayMs));
         }
 
@@ -1192,13 +1357,13 @@ async function httpGetStreamPayload(url, { maxRetries = 2, delayMs = 1000, timeo
             }
 
             if (response.status === 404) {
-                console.log(`[MPV Bridge] GET ${url} returned status 404`);
+                console.log("[MPV Bridge] Addon streams returned HTTP 404");
                 return { completed: true, data: null };
             }
 
-            console.log(`[MPV Bridge] GET ${url} returned status ${response.status}`);
-        } catch (err) {
-            console.log(`[MPV Bridge] GET ${url} failed: ${err.message}`);
+            console.log(`[MPV Bridge] Addon streams returned HTTP ${response.status}`);
+        } catch {
+            console.log("[MPV Bridge] Addon stream request failed");
             if (attempt === maxRetries) {
                 return { completed: false, data: null };
             }
@@ -1546,7 +1711,7 @@ async function getMpvPlaylist() {
  * Append a titled M3U entry via loadlist so the queued item has a display name immediately.
  * Returns true if successfully sent, false on failure.
  */
-async function appendToMpvPlaylist(url, title) {
+async function appendToMpvPlaylist(url, title, binding) {
     const tmpPath = path.join(os.tmpdir(), `stremio-auto-fetch-${crypto.randomBytes(8).toString("hex")}.m3u`);
     try {
         fs.writeFileSync(tmpPath, buildMpvPlaylist([{ url, title }]));
@@ -1554,13 +1719,37 @@ async function appendToMpvPlaylist(url, title) {
             const socket = net.createConnection({ path: MPV_IPC_PATH });
             let buffer = "";
             let resolved = false;
+            const properties = new Map();
+            const finish = (success) => {
+                if (resolved) return;
+                resolved = true;
+                clearTimeout(timer);
+                socket.destroy();
+                resolve(success);
+            };
+            const sendAppend = () =>
+                socket.write(
+                    `${JSON.stringify({
+                        command: ["loadlist", tmpPath, "append"],
+                        request_id: 1,
+                    })}\n`,
+                );
 
             socket.on("connect", () => {
-                const cmd = JSON.stringify({
-                    command: ["loadlist", tmpPath, "append"],
-                    request_id: 1,
-                });
-                socket.write(`${cmd}\n`);
+                if (!binding) {
+                    sendAppend();
+                    return;
+                }
+                const commands = [
+                    ["pid", 2],
+                    ["path", 3],
+                ];
+                const payload = commands
+                    .map(([property, request_id]) =>
+                        JSON.stringify({ command: ["get_property", property], request_id }),
+                    )
+                    .join("\n");
+                socket.write(`${payload}\n`);
             });
 
             socket.on("data", (chunk) => {
@@ -1574,13 +1763,29 @@ async function appendToMpvPlaylist(url, title) {
                     if (line.trim().length === 0) continue;
                     try {
                         const msg = JSON.parse(line);
-                        if (msg.request_id === 1 && !resolved) {
-                            resolved = true;
-                            socket.destroy();
+                        if (resolved) return;
+                        if (msg.request_id === 1) {
                             if (msg.error !== "success") {
                                 console.error(`[MPV Bridge] MPV rejected playlist append: ${msg.error}`);
                             }
-                            resolve(msg.error === "success");
+                            finish(msg.error === "success");
+                        } else if (binding && (msg.request_id === 2 || msg.request_id === 3)) {
+                            properties.set(msg.request_id, msg.error === "success" ? msg.data : null);
+                            if (properties.size === 2) {
+                                const active = readConfig().stremioPlayback;
+                                const sessionMatches = binding.sessionId
+                                    ? active?.status === "active" && active.sessionId === binding.sessionId
+                                    : !active;
+                                if (
+                                    !sessionMatches ||
+                                    properties.get(2) !== binding.pid ||
+                                    hashAutoFetchedPlaybackIdentifier(properties.get(3)) !== binding.pathHash
+                                ) {
+                                    finish(false);
+                                } else {
+                                    sendAppend();
+                                }
+                            }
                         }
                     } catch (_) {
                         // Not JSON, skip
@@ -1590,26 +1795,22 @@ async function appendToMpvPlaylist(url, title) {
 
             socket.on("error", (err) => {
                 if (!resolved) {
-                    resolved = true;
                     console.error(`[MPV Bridge] IPC socket error appending to playlist: ${err.message}`);
-                    resolve(false);
+                    finish(false);
                 }
             });
 
             socket.on("end", () => {
                 if (!resolved) {
-                    resolved = true;
                     console.error("[MPV Bridge] IPC socket closed unexpectedly while appending to playlist");
-                    resolve(false);
+                    finish(false);
                 }
             });
 
-            setTimeout(() => {
+            const timer = setTimeout(() => {
                 if (!resolved) {
-                    resolved = true;
                     console.error("[MPV Bridge] IPC timeout while appending to playlist (5s)");
-                    socket.destroy();
-                    resolve(false);
+                    finish(false);
                 }
             }, 5000);
         });
@@ -1785,6 +1986,7 @@ async function collectNextEpisodes(
     let skippedPlaylist = 0;
     let skippedUnreleased = 0;
     let newlyNotFound = 0;
+    let failedLookups = 0;
     // Target dedupe: track SxxExx keys we've already added in THIS request so
     // that two concurrent auto-fetch calls (or a single call whose response
     // includes the same target twice) cannot both append the same episode.
@@ -1792,8 +1994,14 @@ async function collectNextEpisodes(
     // the MPV playlist already on disk.
     const seenEpisodeKeys = new Set();
     for (const ep of nextEpisodes) {
+        if (releaseMetaContext.sessionId && releaseMetaContext.libraryItemId !== imdbId) {
+            const candidateVideoId = `${imdbId}:${ep.season}:${ep.episode}`;
+            const catalog = releaseMetaContext.catalogVideoIds;
+            if (Array.isArray(catalog) ? !catalog.includes(candidateVideoId) : ep.season !== season) continue;
+        }
         const epKey = `S${String(ep.season).padStart(2, "0")}E${String(ep.episode).padStart(2, "0")}`;
-        const dedupeKey = buildAutoFetchEpisodeKey(imdbId, name, ep.season, ep.episode);
+        const episodeKey = buildAutoFetchEpisodeKey(imdbId, name, ep.season, ep.episode);
+        const dedupeKey = releaseMetaContext.sessionId ? `${releaseMetaContext.sessionId}:${episodeKey}` : episodeKey;
         // Skip targets we've already handled in this run.
         if (seenEpisodeKeys.has(epKey)) {
             console.log(`[MPV Bridge] Auto-fetch: Skipped duplicate target: ${epKey}`);
@@ -1902,6 +2110,7 @@ async function collectNextEpisodes(
                 console.log(`[MPV Bridge] Auto-fetch: ${epKey} not found on any provider; cached for retry later`);
             } else {
                 releaseAutoFetchEpisodeKey(dedupeKey);
+                failedLookups++;
                 console.log(`[MPV Bridge] Auto-fetch: ${epKey} lookup incomplete; target remains retryable`);
             }
         }
@@ -1915,6 +2124,7 @@ async function collectNextEpisodes(
         skippedPlaylist,
         skippedUnreleased,
         newlyNotFound,
+        ...(failedLookups > 0 ? { failedLookups } : {}),
     };
 }
 
@@ -1938,8 +2148,8 @@ app.post("/auto-fetch", async (req, res) => {
     }
 
     // Validate types
-    if (typeof body.imdbId !== "string") {
-        return res.status(400).json({ error: "imdbId must be a string" });
+    if (typeof body.imdbId !== "string" || !/^tt\d+$/.test(body.imdbId)) {
+        return res.status(400).json({ error: "imdbId must be an IMDb ID" });
     }
     if (typeof body.name !== "string") {
         return res.status(400).json({ error: "name must be a string" });
@@ -1950,8 +2160,8 @@ app.post("/auto-fetch", async (req, res) => {
     if (typeof body.episode !== "number" || !Number.isInteger(body.episode) || body.episode < 1) {
         return res.status(400).json({ error: "episode must be a positive integer" });
     }
-    if (typeof body.type !== "string") {
-        return res.status(400).json({ error: "type must be a string" });
+    if (body.type !== "series") {
+        return res.status(400).json({ error: "Auto-fetch requires a series" });
     }
 
     // Validate optional extraEpisodes (default 2 — unified with userscript + RPC)
@@ -1971,17 +2181,44 @@ app.post("/auto-fetch", async (req, res) => {
 
     const config = mergeAutoFetchRequestConfig(savedConfig, body);
     const { imdbId, name, season, episode } = body;
+    const session = savedConfig.stremioPlayback;
+    let binding = null;
+    let entry = null;
+    if (session || body.sessionId) {
+        entry =
+            typeof body.pathHash === "string" && /^[a-f0-9]{64}$/.test(body.pathHash)
+                ? session?.entries?.[body.pathHash]
+                : null;
+        if (
+            session?.status !== "active" ||
+            session.sessionId !== body.sessionId ||
+            !entry ||
+            entry.imdbId !== imdbId ||
+            entry.videoId !== body.videoId ||
+            entry.libraryItemId !== body.libraryItemId ||
+            entry.season !== season ||
+            entry.episode !== episode
+        ) {
+            return res.status(409).json({ error: "Playback session or episode changed" });
+        }
+        binding = { sessionId: session.sessionId, pid: session.pid, pathHash: body.pathHash };
+    } else if (
+        Number.isSafeInteger(body.mpvPid) &&
+        body.mpvPid > 0 &&
+        typeof body.pathHash === "string" &&
+        /^[a-f0-9]{64}$/.test(body.pathHash)
+    ) {
+        binding = { sessionId: null, pid: body.mpvPid, pathHash: body.pathHash };
+    }
     const sourceStremioContext = {
-        ...(isPlainObject(savedConfig.stremioMeta) ? savedConfig.stremioMeta : {}),
-        libraryItemId:
-            readNonEmptyString(body.libraryItemId) ?? readNonEmptyString(savedConfig.stremioMeta?.libraryItemId),
-        seriesId: readNonEmptyString(body.seriesId) ?? readNonEmptyString(savedConfig.stremioMeta?.seriesId),
+        ...entry,
+        libraryItemId: entry?.libraryItemId ?? readNonEmptyString(body.libraryItemId) ?? imdbId,
+        seriesId: entry?.seriesId ?? readNonEmptyString(body.seriesId),
         imdbId,
         name,
         type: body.type,
-        episodesInSeason:
-            readPositiveIntegerValue(body.episodesInSeason) ??
-            readPositiveIntegerValue(savedConfig.stremioMeta?.episodesInSeason),
+        episodesInSeason: entry?.episodesInSeason ?? readPositiveIntegerValue(body.episodesInSeason),
+        ...(session ? { sessionId: session.sessionId, catalogVideoIds: session.catalogVideoIds } : {}),
     };
 
     console.log(`[MPV Bridge] Auto-fetch: ${name} S${season}E${episode} (+${extraEpisodes} episodes)`);
@@ -2000,6 +2237,9 @@ app.post("/auto-fetch", async (req, res) => {
     const nextItems = autoFetchResult.items;
 
     if (nextItems.length === 0) {
+        if (autoFetchResult.failedLookups > 0) {
+            return res.status(503).json({ success: false, error: "Addon lookup incomplete; retry later" });
+        }
         if (autoFetchResult.skippedInFlight > 0) {
             console.log("[MPV Bridge] Auto-fetch: Target episodes are already being fetched");
             return res.json({
@@ -2080,12 +2320,39 @@ app.post("/auto-fetch", async (req, res) => {
     let added = 0;
     const appendedItems = [];
     for (const item of nextItems) {
-        const success = await appendToMpvPlaylist(item.url, item.displayTitle);
+        const itemContext = buildAutoFetchedPlaybackContext(sourceStremioContext, item);
+        const itemPathHash = hashAutoFetchedPlaybackIdentifier(item.url);
+        if (
+            (session &&
+                (!itemContext ||
+                    !itemPathHash ||
+                    Object.hasOwn(readConfig().stremioPlayback?.entries ?? {}, itemPathHash))) ||
+            (!session && readConfig().stremioPlayback)
+        ) {
+            releaseAutoFetchEpisodeKey(item.dedupeKey);
+            continue;
+        }
+        const success = await appendToMpvPlaylist(item.url, item.displayTitle, binding);
         if (success) {
             console.log(`[MPV Bridge] Auto-fetch: Appended S${item.season}E${item.episode}`);
             completeAutoFetchEpisodeKey(item.dedupeKey);
             appendedItems.push(item);
             added++;
+            if (session) {
+                try {
+                    const active = readConfig().stremioPlayback;
+                    if (active?.sessionId === binding.sessionId) {
+                        updatePlaybackSession(binding.sessionId, {
+                            entries: {
+                                ...active.entries,
+                                [itemPathHash]: itemContext,
+                            },
+                        });
+                    }
+                } catch {
+                    console.warn(`[MPV Bridge] Could not register appended episode for ${binding.sessionId}`);
+                }
+            }
         } else {
             console.log(`[MPV Bridge] Auto-fetch: Failed to append S${item.season}E${item.episode}`);
             releaseAutoFetchEpisodeKey(item.dedupeKey);
@@ -2100,13 +2367,20 @@ app.post("/auto-fetch", async (req, res) => {
 
     if (added > 0) {
         try {
-            saveAutoFetchedPlaybackContexts(sourceStremioContext, appendedItems);
+            if (!session && !readConfig().stremioPlayback)
+                saveAutoFetchedPlaybackContexts(sourceStremioContext, appendedItems);
         } catch (contextErr) {
             console.error("[MPV Bridge] Failed to save auto-fetched playback context:", contextErr.message);
         }
-        await showMpvMessage(`Auto-fetch: ${added} episode(s) added`, 5000);
+        const active = readConfig().stremioPlayback;
+        if (session ? active?.sessionId === session.sessionId : !active) {
+            await showMpvMessage(`Auto-fetch: ${added} episode(s) added`, 5000);
+        }
     }
 
+    if (autoFetchResult.failedLookups > 0 || (binding && added < nextItems.length)) {
+        return res.status(503).json({ success: false, added, error: "Auto-fetch incomplete or playback changed" });
+    }
     res.json({ success: true, status: "completed", added });
 });
 

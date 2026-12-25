@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import type { Server } from "node:http";
 import * as net from "node:net";
@@ -16,6 +17,9 @@ let ipcServer: net.Server;
 let baseUrl: string;
 let resetDedupe: () => void;
 let episodeTitle: string | null;
+let playingPath = "";
+let providerVideoId = "";
+let switchDuringFetch = false;
 let rejectAppend = false;
 let seriesName: string;
 let queuedPlaylists: Array<{ file: string; content: string }> = [];
@@ -38,8 +42,13 @@ beforeAll(async () => {
                     // MPV can emit events before replying to the append command.
                     socket.write(`${JSON.stringify({ event: "playlist-changed" })}\n`);
                 }
+                const properties = { pid: 123, path: playingPath, playlist: [] };
                 socket.write(
-                    `${JSON.stringify({ request_id: request.request_id, error: command === "loadlist" && rejectAppend ? "error" : "success", data: command === "get_property" ? [] : null })}\n`,
+                    `${JSON.stringify({
+                        request_id: request.request_id,
+                        error: command === "loadlist" && rejectAppend ? "error" : "success",
+                        data: command === "get_property" ? properties[file as keyof typeof properties] : null,
+                    })}\n`,
                 );
             }
         });
@@ -71,15 +80,28 @@ beforeEach(() => {
     rejectAppend = false;
     seriesName = "Doctor Who";
     episodeTitle = "Meia-noite";
-    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+    providerVideoId = "tt0436992:4:10";
+    playingPath = "";
+    switchDuringFetch = false;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
+        if (url.startsWith("http://localhost:9632/")) {
+            return realFetch(url.replace("http://localhost:9632", baseUrl), init);
+        }
         if (url.includes("/meta/series/")) {
-            return Response.json({ meta: { videos: [{ id: "tt0436992:4:10", title: episodeTitle }] } });
+            return Response.json({ meta: { videos: [{ id: providerVideoId, title: episodeTitle }] } });
         }
         if (url.includes("/stream/series/")) {
+            if (switchDuringFetch) playingPath = "https://video.test/a-different-playback";
             return Response.json({
                 streams: [
-                    { url: "https://video.test/stream?token=preserve-me", title: "Release.S04E10.1080p.WEB-DL.mkv" },
+                    {
+                        url: "https://video.test/stream?token=preserve-me",
+                        title:
+                            providerVideoId === "tt0436992:4:10"
+                                ? "Release.S04E10.1080p.WEB-DL.mkv"
+                                : "Steel.Ball.Run.S06E12.1080p.mkv",
+                    },
                 ],
             });
         }
@@ -147,5 +169,76 @@ it("cleans up temporary playlists when MPV rejects the append", async () => {
         expect(fs.existsSync(queuedPlaylists[0].file)).toBe(false);
     } finally {
         errorLog.mockRestore();
+    }
+});
+
+it.each([
+    false,
+    true,
+])("binds the Steel Ball Run append to playback across the RPC and bridge (switch=%s)", async (switchFile) => {
+    const configFile = path.join(dir, ".stremio-mpv-config.json");
+    const originalConfig = fs.readFileSync(configFile, "utf8");
+    const configData = JSON.parse(originalConfig);
+    playingPath = "https://video.test/sbr-11?token=fictional";
+    providerVideoId = "tt2359704:6:12";
+    switchDuringFetch = switchFile;
+    const pathHash = createHash("sha256").update(playingPath).digest("hex");
+    configData.stremioPlayback = {
+        version: 1,
+        sessionId: "session-sbr",
+        status: "active",
+        pid: 123,
+        entries: {
+            [pathHash]: {
+                libraryItemId: "mal:61469",
+                seriesId: "mal:61469",
+                imdbId: "tt2359704",
+                videoId: "tt2359704:6:11",
+                name: "Creed",
+                type: "series",
+                season: 6,
+                episode: 11,
+            },
+        },
+    };
+    fs.writeFileSync(configFile, JSON.stringify(configData));
+    try {
+        vi.resetModules();
+        const { config } = await import("../src/core/config");
+        config.autoFetch.enabled = true;
+        config.syncDryRun = false;
+        const { checkAndTriggerAutoFetch } = await import("../src/core/auto-fetch");
+        const data = {
+            series_title: "Steel Ball Run: JoJo's Bizarre Adventure",
+            media_title: "Steel Ball Run S06E11",
+            season: 6,
+            episode: 11,
+            episode_title: null,
+            filename: "Steel.Ball.Run.S06E11.mkv",
+            path: playingPath,
+            mpvPid: 123,
+            pause: false,
+            percent_pos: 85,
+            time_pos: 1000,
+            duration: 1100,
+            artist: "",
+            cover_image: null,
+            mal_id: 61469,
+            stremioObservedIds: { mal_id: 61469 },
+            total_episodes: null,
+            adjusted_episode: null,
+            playlistPos: 0,
+            playlistCount: 1,
+        };
+        await checkAndTriggerAutoFetch(data);
+        if (switchFile) {
+            expect(queuedPlaylists).toHaveLength(0);
+        } else {
+            expect(queuedPlaylists).toHaveLength(1);
+            expect(queuedPlaylists[0].content).toContain("Steel Ball Run: JoJo's Bizarre Adventure S06E12");
+            expect(fs.readFileSync(configFile, "utf8")).toContain("tt2359704:6:12");
+        }
+    } finally {
+        fs.writeFileSync(configFile, originalConfig);
     }
 });

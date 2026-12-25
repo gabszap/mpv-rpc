@@ -3,8 +3,6 @@
  * High-level scrobble logic with state machine, cooldown, dedup, and backlog
  */
 
-import * as fs from "node:fs";
-import * as path from "node:path";
 import { config } from "../core/config";
 import type { MpvData } from "../integrations/mpv";
 import { mapTvdbAiredEpisodeToAbsolute } from "../providers/tvdb";
@@ -23,26 +21,6 @@ import {
 } from "./api";
 import { isAuthenticated } from "./auth";
 import type { TraktEpisode, TraktSeasonEpisode, TraktShow } from "./types";
-
-// ---------------------------------------------------------------------------
-// Stremio config reader
-// ---------------------------------------------------------------------------
-
-/**
- * Read imdbId from the Stremio bridge config file if it exists.
- */
-function getStremioImdbId(): string | null {
-    try {
-        const configPath = path.join(process.cwd(), ".config", ".stremio-mpv-config.json");
-        if (!fs.existsSync(configPath)) return null;
-        const raw = fs.readFileSync(configPath, "utf-8");
-        const cfg = JSON.parse(raw) as Record<string, unknown>;
-        const meta = cfg.stremioMeta as Record<string, unknown> | undefined;
-        return (meta?.imdbId as string) ?? null;
-    } catch {
-        return null;
-    }
-}
 
 // ---------------------------------------------------------------------------
 // In-memory caches
@@ -223,7 +201,8 @@ export async function resolveTraktShow(data: MpvData): Promise<{ show: TraktShow
     const expectedTitle = title && title !== "N/A" ? normalizeTitle(title) : "";
 
     // 1. Try imdb_id from MpvData or Stremio bridge config
-    const imdbId = data.imdb_id || getStremioImdbId();
+    const context = data.imdb_id ? null : readStremioPlaybackContext(data);
+    const imdbId = data.imdb_id || (context && isPlaybackContextMatchingData(context, data) ? context.imdbId : null);
     if (imdbId) {
         const cacheKey = `imdb:${imdbId}`;
         const cached = showCache.get(cacheKey);

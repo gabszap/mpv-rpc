@@ -2,7 +2,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { MpvData } from "../integrations/mpv";
-import { getCurrentEpisodePosition, isPlaybackContextMatchingData } from "./identity";
+import { getCurrentEpisodePosition, hasIndependentPlaybackIdMatch, isPlaybackContextMatchingData } from "./identity";
 
 export type StremioPlaybackContext = {
     libraryItemId: string;
@@ -10,6 +10,14 @@ export type StremioPlaybackContext = {
     imdbId: string | null;
     videoId: string | null;
     name: string | null;
+    nameSource?: "metadata-by-id";
+    mappingVerified?: boolean;
+    sessionId?: string;
+    accountId?: string | null;
+    profileScope?: string | null;
+    authGeneration?: string | null;
+    pathHash?: string;
+    catalogVideoIds?: string[];
     type: "series" | "movie" | null;
     season: number | null;
     episode: number | null;
@@ -24,15 +32,15 @@ type AutoFetchedPlaybackContextEntry = Record<string, unknown> & {
     savedAt?: string;
 };
 
-const CONFIG_PATH = path.join(process.cwd(), ".config", ".stremio-mpv-config.json");
+const CONFIG_PATH = path.resolve(process.env.STREMIO_MPV_CONFIG_DIR || ".config", ".stremio-mpv-config.json");
 const MAX_CONTEXT_AGE_MS = 12 * 60 * 60 * 1000;
 // Per-appended-item playback contexts expire sooner than the primary Stremio metadata.
 const AUTO_FETCH_CONTEXT_TTL_MS = 6 * 60 * 60 * 1000;
-const AUTO_FETCH_CONTEXT_MAX_ENTRIES = 100;
 const REAL_IMDB_ID_PATTERN = /^tt\d+$/;
 
 type ReadContextOptions = {
     data: MpvData | null;
+    binding: Pick<MpvData, "mpvPid" | "path"> | null;
     nowMs: number;
 };
 
@@ -45,8 +53,8 @@ function readString(value: unknown): string | null {
     return normalizedValue.length > 0 ? normalizedValue : null;
 }
 
-function readPositiveInteger(value: unknown): number | null {
-    if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
+function readInteger(value: unknown, minimum = 1): number | null {
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < minimum) {
         return null;
     }
 
@@ -88,35 +96,11 @@ function parseCanonicalSeriesVideoId(value: string | null): CanonicalSeriesVideo
 
     const season = Number.parseInt(match[2], 10);
     const episode = Number.parseInt(match[3], 10);
-    if (!Number.isInteger(season) || season < 1 || !Number.isInteger(episode) || episode < 1) {
+    if (!Number.isSafeInteger(season) || season < 0 || !Number.isSafeInteger(episode) || episode < 1) {
         return null;
     }
 
     return { imdbId: match[1], season, episode };
-}
-
-function getTrustedContextVideoId(
-    rawVideoId: string | null,
-    type: "series" | "movie" | null,
-    imdbId: string | null,
-    season: number | null,
-    episode: number | null,
-): string | null {
-    if (type !== "series" || !imdbId || season === null || episode === null) {
-        return rawVideoId;
-    }
-
-    const canonicalVideoId = `${imdbId}:${season}:${episode}`;
-    const parsedVideoId = parseCanonicalSeriesVideoId(rawVideoId);
-    if (!parsedVideoId) {
-        return rawVideoId?.startsWith("tt") ? canonicalVideoId : rawVideoId;
-    }
-
-    if (parsedVideoId.imdbId !== imdbId) {
-        return null;
-    }
-
-    return canonicalVideoId;
 }
 
 function readSavedAtMs(value: unknown): number | null {
@@ -134,11 +118,11 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 function isContextTimeFresh(contextTimeMs: number, nowMs: number): boolean {
-    return nowMs - contextTimeMs <= MAX_CONTEXT_AGE_MS;
+    return nowMs - contextTimeMs <= MAX_CONTEXT_AGE_MS && contextTimeMs <= nowMs + 60_000;
 }
 
 function isAutoFetchedContextFresh(savedAtMs: number | null, nowMs: number): boolean {
-    return savedAtMs !== null && nowMs - savedAtMs <= AUTO_FETCH_CONTEXT_TTL_MS;
+    return savedAtMs !== null && nowMs - savedAtMs <= AUTO_FETCH_CONTEXT_TTL_MS && savedAtMs <= nowMs + 60_000;
 }
 
 function attachContextFreshness(
@@ -162,27 +146,50 @@ function attachContextFreshness(
 }
 
 function parseStremioPlaybackContextMeta(meta: Record<string, unknown>): StremioPlaybackContext | null {
-    const libraryItemId = readString(meta.libraryItemId) ?? readString(meta.seriesId);
+    const imdbId = readRealImdbId(meta.imdbId);
+    const type = readMediaType(meta.type);
+    const libraryItemId =
+        readString(meta.libraryItemId) ?? readString(meta.seriesId) ?? (type === "series" ? imdbId : null);
     if (!libraryItemId) {
         return null;
     }
 
     const seriesId = readString(meta.seriesId);
-    const imdbId = readRealImdbId(meta.imdbId);
-    const type = readMediaType(meta.type);
-    const season = readPositiveInteger(meta.season);
-    const episode = readPositiveInteger(meta.episode);
+    const season = readInteger(meta.season, 0);
+    const episode = readInteger(meta.episode);
+    const rawVideoId = readString(meta.videoId);
+    if (type === "series" && rawVideoId?.startsWith("tt")) {
+        const video = parseCanonicalSeriesVideoId(rawVideoId);
+        if (
+            !video ||
+            (imdbId && video.imdbId !== imdbId) ||
+            (season !== null && video.season !== season) ||
+            (episode !== null && video.episode !== episode)
+        ) {
+            return null;
+        }
+    }
+    if (imdbId && REAL_IMDB_ID_PATTERN.test(libraryItemId) && libraryItemId !== imdbId) return null;
+    if (
+        seriesId &&
+        seriesId !== libraryItemId &&
+        ((REAL_IMDB_ID_PATTERN.test(seriesId) && REAL_IMDB_ID_PATTERN.test(libraryItemId)) ||
+            seriesId.split(":")[0] === libraryItemId.split(":")[0])
+    )
+        return null;
 
     return {
         libraryItemId,
         ...(seriesId ? { seriesId } : {}),
         imdbId,
-        videoId: getTrustedContextVideoId(readString(meta.videoId), type, imdbId, season, episode),
+        videoId: rawVideoId,
         name: readString(meta.name),
+        ...(meta.nameSource === "metadata-by-id" ? { nameSource: meta.nameSource } : {}),
+        ...(meta.mappingVerified === true ? { mappingVerified: true } : {}),
         type,
         season,
         episode,
-        episodesInSeason: readPositiveInteger(meta.episodesInSeason),
+        episodesInSeason: readInteger(meta.episodesInSeason),
     };
 }
 
@@ -284,68 +291,6 @@ function getPlaybackTitleKeys(data: MpvData): Set<string> {
     return new Set(candidates);
 }
 
-function getContextIdCandidates(context: StremioPlaybackContext): string[] {
-    return [context.libraryItemId, context.seriesId, context.videoId].filter(
-        (value): value is string => typeof value === "string" && value.trim().length > 0,
-    );
-}
-
-function readProviderNumericId(value: string | null | undefined, provider: "mal" | "tvdb" | "kitsu"): number | null {
-    if (!value) {
-        return null;
-    }
-
-    const match = value.match(new RegExp(`(?:^|:)${provider}:(\\d+)(?::|$)`, "i"));
-    if (!match) {
-        return null;
-    }
-
-    const numericId = Number.parseInt(match[1], 10);
-    return Number.isInteger(numericId) && numericId > 0 ? numericId : null;
-}
-
-function readMpvNumericId(data: MpvData, field: "mal_id" | "tvdb_id" | "kitsu_id"): number | null {
-    const value = (data as unknown as Record<string, unknown>)[field];
-    if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
-        return null;
-    }
-
-    return value;
-}
-
-function readContextProviderId(context: StremioPlaybackContext, provider: "mal" | "tvdb" | "kitsu"): number | null {
-    for (const candidate of getContextIdCandidates(context)) {
-        const providerId = readProviderNumericId(candidate, provider);
-        if (providerId) {
-            return providerId;
-        }
-    }
-
-    return null;
-}
-
-function hasSecureSeriesIdMatch(context: StremioPlaybackContext, data: MpvData): boolean {
-    if (context.imdbId && data.imdb_id) {
-        return context.imdbId === data.imdb_id;
-    }
-
-    const contextMalId = readContextProviderId(context, "mal");
-    const dataMalId = readMpvNumericId(data, "mal_id");
-    if (contextMalId && dataMalId) {
-        return contextMalId === dataMalId;
-    }
-
-    const contextTvdbId = readContextProviderId(context, "tvdb");
-    const dataTvdbId = readMpvNumericId(data, "tvdb_id");
-    if (contextTvdbId && dataTvdbId) {
-        return contextTvdbId === dataTvdbId;
-    }
-
-    const contextKitsuId = readContextProviderId(context, "kitsu");
-    const dataKitsuId = readMpvNumericId(data, "kitsu_id");
-    return Boolean(contextKitsuId && dataKitsuId && contextKitsuId === dataKitsuId);
-}
-
 function isTitleFallbackSafeForPlayback(context: StremioPlaybackContext, data: MpvData): boolean {
     const currentPosition = getCurrentEpisodePosition(data);
     if (currentPosition.season === null || currentPosition.episode === null) {
@@ -356,7 +301,7 @@ function isTitleFallbackSafeForPlayback(context: StremioPlaybackContext, data: M
         return false;
     }
 
-    return hasSecureSeriesIdMatch(context, data);
+    return hasIndependentPlaybackIdMatch(context, data);
 }
 
 function parseAutoFetchedPlaybackContextEntry(
@@ -426,65 +371,54 @@ function findAutoFetchedPlaybackContext(
     return null;
 }
 
-function serializePromotedStremioMeta(context: StremioPlaybackContext): Record<string, unknown> {
+function readActiveSessionContext(
+    session: unknown,
+    data: Pick<MpvData, "mpvPid" | "path"> | null,
+): StremioPlaybackContext | null {
+    if (
+        !isPlainObject(session) ||
+        session.version !== 1 ||
+        session.status !== "active" ||
+        !data?.mpvPid ||
+        session.pid !== data.mpvPid ||
+        !isPlainObject(session.entries)
+    )
+        return null;
+    const sessionId = readString(session.sessionId);
+    const pathHash = hashAutoFetchedPlaybackIdentifier(data.path);
+    if (!sessionId || !pathHash) return null;
+    const entry = session.entries[pathHash];
+    const context = isPlainObject(entry) ? parseStremioPlaybackContextMeta(entry) : null;
+    if (!context) return null;
+    const catalogVideoIds =
+        Array.isArray(session.catalogVideoIds) &&
+        session.catalogVideoIds.every((id): id is string => typeof id === "string")
+            ? session.catalogVideoIds
+            : undefined;
     return {
-        libraryItemId: context.libraryItemId,
-        ...(context.seriesId ? { seriesId: context.seriesId } : {}),
-        imdbId: context.imdbId,
-        videoId: context.videoId,
-        name: context.name,
-        type: context.type,
-        season: context.season,
-        episode: context.episode,
-        episodesInSeason: context.episodesInSeason,
-        savedAt: new Date().toISOString(),
+        ...context,
+        sessionId,
+        pathHash,
+        accountId: readString(session.accountId),
+        profileScope: readString(session.profileScope),
+        authGeneration: readString(session.authGeneration),
+        catalogVideoIds,
     };
 }
 
-function pruneAutoFetchedPlaybackContextMap(
-    rawContexts: Record<string, unknown>,
+function resolveReadContextOptions(
+    dataOrNowMs: MpvData | Pick<MpvData, "mpvPid" | "path"> | number,
     nowMs: number,
-): Record<string, unknown> {
-    const freshEntries = Object.entries(rawContexts)
-        .filter(([, entry]) => parseAutoFetchedPlaybackContextEntry(entry, nowMs) !== null)
-        .sort(([, left], [, right]) => {
-            const leftSavedAtMs = readSavedAtMs((left as { savedAt?: unknown }).savedAt) ?? 0;
-            const rightSavedAtMs = readSavedAtMs((right as { savedAt?: unknown }).savedAt) ?? 0;
-            return rightSavedAtMs - leftSavedAtMs;
-        })
-        .slice(0, AUTO_FETCH_CONTEXT_MAX_ENTRIES);
-
-    return Object.fromEntries(freshEntries);
-}
-
-function promoteAutoFetchedPlaybackContext(
-    rawConfig: Record<string, unknown>,
-    context: StremioPlaybackContext,
-    nowMs: number,
-): void {
-    const nextConfig = {
-        ...rawConfig,
-        stremioMeta: serializePromotedStremioMeta(context),
-        autoFetchedPlaybackContexts: pruneAutoFetchedPlaybackContextMap(
-            readAutoFetchedPlaybackContextMap(rawConfig),
-            nowMs,
-        ),
-    };
-    const tmpPath = `${CONFIG_PATH}.tmp.${crypto.randomBytes(8).toString("hex")}`;
-    fs.writeFileSync(tmpPath, JSON.stringify(nextConfig, null, 4), "utf-8");
-    fs.renameSync(tmpPath, CONFIG_PATH);
-}
-
-function resolveReadContextOptions(dataOrNowMs: MpvData | number, nowMs: number): ReadContextOptions {
+): ReadContextOptions {
     if (typeof dataOrNowMs === "number") {
-        return { data: null, nowMs: dataOrNowMs };
+        return { data: null, binding: null, nowMs: dataOrNowMs };
     }
 
-    return { data: dataOrNowMs, nowMs };
+    return { data: "filename" in dataOrNowMs ? dataOrNowMs : null, binding: dataOrNowMs, nowMs };
 }
 
 export function readStremioPlaybackContext(
-    dataOrNowMs: MpvData | number = Date.now(),
+    dataOrNowMs: MpvData | Pick<MpvData, "mpvPid" | "path"> | number = Date.now(),
     nowMs = Date.now(),
 ): StremioPlaybackContext | null {
     const options = resolveReadContextOptions(dataOrNowMs, nowMs);
@@ -495,6 +429,10 @@ export function readStremioPlaybackContext(
         const parsedConfig = JSON.parse(raw) as unknown;
         if (!isPlainObject(parsedConfig)) {
             return null;
+        }
+
+        if ("stremioPlayback" in parsedConfig) {
+            return readActiveSessionContext(parsedConfig.stremioPlayback, options.binding);
         }
 
         const savedAtMs = readSavedAtMs((parsedConfig as { stremioMeta?: { savedAt?: unknown } }).stremioMeta?.savedAt);
@@ -520,16 +458,9 @@ export function readStremioPlaybackContext(
             return currentContext;
         }
 
-        try {
-            promoteAutoFetchedPlaybackContext(parsedConfig, autoFetchedContext.context, options.nowMs);
-        } catch {
-            // The matched context is still safe for this process; retry persistence on a later tick.
-        }
-
-        return attachContextFreshness(autoFetchedContext.context, {
-            isFresh: true,
-            savedAtMs: options.nowMs,
-        });
+        return isPlaybackContextMatchingData(autoFetchedContext.context, options.data)
+            ? autoFetchedContext.context
+            : currentContext;
     } catch {
         return null;
     }

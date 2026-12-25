@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { config } from "../src/core/config";
 import type { MpvData } from "../src/integrations/mpv";
@@ -22,13 +23,14 @@ vi.mock("../src/core/config", () => ({
 }));
 
 vi.mock("../src/stremio-sync/api", () => ({
+    getAuthenticatedStremioProfileId: vi.fn(),
     getLibraryItem: vi.fn(),
     putLibraryItem: vi.fn(),
     nowTimestamp: () => "2026-05-11T20:00:00.000-04:00",
 }));
 
 vi.mock("../src/stremio-sync/auth", () => ({
-    getStremioAuthKey: vi.fn(),
+    getStremioAuth: vi.fn(),
 }));
 
 vi.mock("../src/stremio-sync/context", () => ({
@@ -38,6 +40,21 @@ vi.mock("../src/stremio-sync/context", () => ({
 vi.mock("../src/stremio-sync/meta", () => ({
     fetchVideoIds: vi.fn(),
 }));
+
+const TEST_AUTH = {
+    authKey: "auth-key",
+    profileId: "profile-a",
+    generation: "generation-a",
+    sessionId: "session-a",
+    savedAt: "2026-05-11T20:00:00Z",
+};
+const PROFILE_SCOPE = createHash("sha256").update(TEST_AUTH.profileId).digest("hex");
+
+function mockPlaybackContext(playback: context.StremioPlaybackContext | null): void {
+    vi.mocked(context.readStremioPlaybackContext).mockReturnValue(
+        playback ? { profileScope: PROFILE_SCOPE, authGeneration: TEST_AUTH.generation, ...playback } : null,
+    );
+}
 
 function createMpvData(overrides: Partial<MpvData> = {}): MpvData {
     return {
@@ -68,8 +85,9 @@ describe("Stremio sync MVP", () => {
         resetStremioSyncStateForTests();
         config.debug = false;
         config.syncDryRun = false;
-        vi.mocked(auth.getStremioAuthKey).mockReturnValue("auth-key");
-        vi.mocked(context.readStremioPlaybackContext).mockReturnValue({
+        vi.mocked(auth.getStremioAuth).mockReturnValue(TEST_AUTH);
+        vi.mocked(api.getAuthenticatedStremioProfileId).mockResolvedValue(TEST_AUTH.profileId);
+        mockPlaybackContext({
             libraryItemId: "tt1234567",
             imdbId: "tt1234567",
             videoId: "tt1234567:1:2",
@@ -80,8 +98,8 @@ describe("Stremio sync MVP", () => {
             episodesInSeason: 12,
         });
         vi.mocked(meta.fetchVideoIds).mockResolvedValue(null);
-        vi.mocked(api.getLibraryItem).mockResolvedValue({
-            _id: "tt1234567",
+        vi.mocked(api.getLibraryItem).mockImplementation(async (_id) => ({
+            _id,
             _mtime: "2026-03-15T10:00:00.000Z",
             state: {
                 timeWatched: 111,
@@ -90,19 +108,79 @@ describe("Stremio sync MVP", () => {
                 flaggedWatched: 1,
                 watched: "existing-watched",
             },
-        });
+        }));
         vi.mocked(api.putLibraryItem).mockResolvedValue();
     });
 
     it("skips when auth is missing", async () => {
-        vi.mocked(auth.getStremioAuthKey).mockReturnValue(null);
+        vi.mocked(auth.getStremioAuth).mockReturnValue(null);
 
         await expect(trySyncStremio(createMpvData())).resolves.toEqual({ status: "skipped", reason: "missing-auth" });
         expect(api.getLibraryItem).not.toHaveBeenCalled();
     });
 
+    it("blocks a token that the API associates with a different profile", async () => {
+        vi.mocked(api.getAuthenticatedStremioProfileId).mockResolvedValue("profile-b");
+        await expect(trySyncStremio(createMpvData())).resolves.toEqual({
+            status: "skipped",
+            reason: "profile-credential-mismatch",
+        });
+        expect(api.getLibraryItem).not.toHaveBeenCalled();
+    });
+
+    it("drops a write if the profile changes while the library item is loading", async () => {
+        vi.mocked(api.getLibraryItem).mockImplementationOnce(async (_id) => {
+            vi.mocked(auth.getStremioAuth).mockReturnValue({
+                ...TEST_AUTH,
+                profileId: "profile-b",
+                authKey: "other-key",
+            });
+            return { _id, state: {} };
+        });
+        await expect(trySyncStremio(createMpvData())).resolves.toMatchObject({ status: "skipped" });
+        expect(api.putLibraryItem).not.toHaveBeenCalled();
+    });
+
+    it("requires a playback context recaptured from a verified profile", async () => {
+        const contextValue = context.readStremioPlaybackContext();
+        expect(contextValue).not.toBeNull();
+        if (!contextValue) throw new Error("Missing test fixture");
+        mockPlaybackContext({ ...contextValue, profileScope: null });
+        await expect(trySyncStremio(createMpvData())).resolves.toEqual({
+            status: "skipped",
+            reason: "unscoped-profile",
+        });
+        expect(api.getAuthenticatedStremioProfileId).not.toHaveBeenCalled();
+    });
+
+    it("does not revive old playback authorization after the same profile signs in again", async () => {
+        vi.mocked(auth.getStremioAuth).mockReturnValue({ ...TEST_AUTH, generation: "generation-b" });
+        await expect(trySyncStremio(createMpvData())).resolves.toEqual({
+            status: "skipped",
+            reason: "account-changed",
+        });
+        expect(api.getLibraryItem).not.toHaveBeenCalled();
+    });
+
+    it("retries a watched mark after the datastore write fails", async () => {
+        const data = createMpvData({ percent_pos: 95 });
+        vi.mocked(meta.fetchVideoIds).mockResolvedValue(["tt1234567:1:1", "tt1234567:1:2"]);
+        vi.mocked(api.getLibraryItem).mockResolvedValue({
+            _id: "tt1234567",
+            state: { times_watched: 3 },
+        });
+        vi.mocked(api.putLibraryItem).mockRejectedValueOnce(new Error("connection closed"));
+
+        await expect(trySyncStremio(data)).resolves.toMatchObject({ status: "error" });
+        await expect(trySyncStremio(data)).resolves.toMatchObject({ status: "synced" });
+        expect(vi.mocked(api.putLibraryItem).mock.calls[1]?.[0].state).toMatchObject({
+            times_watched: 4,
+            watched: expect.any(String),
+        });
+    });
+
     it("skips when context is missing or invalid", async () => {
-        vi.mocked(context.readStremioPlaybackContext).mockReturnValue(null);
+        mockPlaybackContext(null);
 
         await expect(trySyncStremio(createMpvData())).resolves.toEqual({
             status: "skipped",
@@ -141,6 +219,21 @@ describe("Stremio sync MVP", () => {
         });
 
         expect(api.putLibraryItem).toHaveBeenCalledTimes(1);
+    });
+
+    it("flushes the last verified snapshot during the progress interval after the bridge context changes", async () => {
+        const data = createMpvData({ percent_pos: 55, time_pos: 140 });
+        const snapshot = {
+            data,
+            context: vi.mocked(context.readStremioPlaybackContext).getMockImplementation()?.(data) ?? null,
+            authKey: "auth-key",
+            capturedAt: Date.now(),
+        };
+        await trySyncStremio(createMpvData());
+        mockPlaybackContext(null);
+        await expect(trySyncStremio(data, { snapshot, flush: true })).resolves.toMatchObject({ status: "synced" });
+        const [item] = vi.mocked(api.putLibraryItem).mock.calls[1];
+        expect(item.state).toMatchObject({ timeOffset: 140000, video_id: "tt1234567:1:2" });
     });
 
     it("silently skips repeated unchanged progress after a successful progress write", async () => {
@@ -266,7 +359,7 @@ describe("Stremio sync MVP", () => {
             status: "synced",
             libraryItemId: "tt1234567",
         });
-        vi.mocked(context.readStremioPlaybackContext).mockReturnValue({
+        mockPlaybackContext({
             libraryItemId: "tt7654321",
             imdbId: "tt7654321",
             videoId: "tt7654321:1:2",
@@ -321,7 +414,7 @@ describe("Stremio sync MVP", () => {
     });
 
     it("skips stale series context when season does not match current playback", async () => {
-        vi.mocked(context.readStremioPlaybackContext).mockReturnValue({
+        mockPlaybackContext({
             libraryItemId: "tt1234567",
             imdbId: "tt1234567",
             videoId: "tt1234567:2:2",
@@ -341,7 +434,7 @@ describe("Stremio sync MVP", () => {
     });
 
     it("skips stale series context when episode does not match current playback", async () => {
-        vi.mocked(context.readStremioPlaybackContext).mockReturnValue({
+        mockPlaybackContext({
             libraryItemId: "tt1234567",
             imdbId: "tt1234567",
             videoId: "tt1234567:1:3",
@@ -363,7 +456,7 @@ describe("Stremio sync MVP", () => {
     it("logs canonical Stremio identity in dry-run when parser season is missing", async () => {
         config.syncDryRun = true;
         const consoleLogSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
-        vi.mocked(context.readStremioPlaybackContext).mockReturnValue({
+        mockPlaybackContext({
             libraryItemId: "tt9679542",
             imdbId: "tt9679542",
             videoId: "tt9679542:4:30",
@@ -396,7 +489,7 @@ describe("Stremio sync MVP", () => {
     it("logs deterministic split-part canonical identity in dry-run without Stremio context", async () => {
         config.syncDryRun = true;
         const consoleLogSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
-        vi.mocked(context.readStremioPlaybackContext).mockReturnValue(null);
+        mockPlaybackContext(null);
 
         await expect(
             trySyncStremio(
@@ -421,7 +514,7 @@ describe("Stremio sync MVP", () => {
         config.debug = false;
         const consoleLogSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
         const consoleDebugSpy = vi.spyOn(console, "debug").mockImplementation(() => undefined);
-        vi.mocked(context.readStremioPlaybackContext).mockReturnValue(null);
+        mockPlaybackContext(null);
 
         await expect(
             trySyncStremio(
@@ -458,7 +551,7 @@ describe("Stremio sync MVP", () => {
     it("keeps first useful dry-run log when canonical identity exists", async () => {
         config.syncDryRun = true;
         const consoleLogSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
-        vi.mocked(context.readStremioPlaybackContext).mockReturnValue({
+        mockPlaybackContext({
             libraryItemId: "tt9679542",
             imdbId: "tt9679542",
             videoId: "tt9679542:4:33",
@@ -490,7 +583,7 @@ describe("Stremio sync MVP", () => {
     it("dedupes dry-run continue-watching logs by identity and coarse milestone", async () => {
         config.syncDryRun = true;
         const consoleLogSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
-        vi.mocked(context.readStremioPlaybackContext).mockReturnValue({
+        mockPlaybackContext({
             libraryItemId: "tt9679542",
             imdbId: "tt9679542",
             videoId: "tt9679542:4:33",
@@ -538,7 +631,7 @@ describe("Stremio sync MVP", () => {
     });
 
     it("syncs canonical Stremio identity when parser has local split-part episode", async () => {
-        vi.mocked(context.readStremioPlaybackContext).mockReturnValue({
+        mockPlaybackContext({
             libraryItemId: "tt9679542",
             imdbId: "tt9679542",
             videoId: "tt9679542:4:30",
@@ -575,7 +668,7 @@ describe("Stremio sync MVP", () => {
     });
 
     it("accepts Dr. Stone split-part context when canonical video id and position match despite arc title", async () => {
-        vi.mocked(context.readStremioPlaybackContext).mockReturnValue({
+        mockPlaybackContext({
             libraryItemId: "mal:48549",
             seriesId: "mal:48549",
             imdbId: "tt9679542",
@@ -614,7 +707,7 @@ describe("Stremio sync MVP", () => {
     });
 
     it("syncs bridge canonical identity for Jujutsu Kaisen split-entry playback", async () => {
-        vi.mocked(context.readStremioPlaybackContext).mockReturnValue({
+        mockPlaybackContext({
             libraryItemId: "mal:57658",
             seriesId: "mal:57658",
             imdbId: "tt12343534",
@@ -658,7 +751,7 @@ describe("Stremio sync MVP", () => {
     });
 
     it("syncs older same-episode Stremio context when secure IDs and position still match", async () => {
-        vi.mocked(context.readStremioPlaybackContext).mockReturnValue({
+        mockPlaybackContext({
             libraryItemId: "mal:57658",
             seriesId: "mal:57658",
             imdbId: "tt12343534",
@@ -700,7 +793,7 @@ describe("Stremio sync MVP", () => {
     });
 
     it("rejects stale Jujutsu Kaisen context when the bridge episode differs", async () => {
-        vi.mocked(context.readStremioPlaybackContext).mockReturnValue({
+        mockPlaybackContext({
             libraryItemId: "mal:57658",
             seriesId: "mal:57658",
             imdbId: "tt12343534",
@@ -737,7 +830,7 @@ describe("Stremio sync MVP", () => {
     });
 
     it("rejects older same-position context without secure matching identifiers", async () => {
-        vi.mocked(context.readStremioPlaybackContext).mockReturnValue({
+        mockPlaybackContext({
             libraryItemId: "tt7654321",
             imdbId: null,
             videoId: "tt7654321:1:2",
@@ -759,7 +852,7 @@ describe("Stremio sync MVP", () => {
     });
 
     it("keeps explicit canonical filename position when MAL overflow data is local to a split part", async () => {
-        vi.mocked(context.readStremioPlaybackContext).mockReturnValue({
+        mockPlaybackContext({
             libraryItemId: "tt9679542",
             imdbId: "tt9679542",
             videoId: "tt9679542:4:33",
@@ -796,7 +889,7 @@ describe("Stremio sync MVP", () => {
     });
 
     it("matches overflow-resolved playback by secure IMDb identity even when titles differ", async () => {
-        vi.mocked(context.readStremioPlaybackContext).mockReturnValue({
+        mockPlaybackContext({
             libraryItemId: "tt9679542",
             imdbId: "tt9679542",
             videoId: "tt9679542:4:35",
@@ -834,7 +927,7 @@ describe("Stremio sync MVP", () => {
     });
 
     it("accepts MAL root versus sequel mismatch when secure IMDb and source position match", async () => {
-        vi.mocked(context.readStremioPlaybackContext).mockReturnValue({
+        mockPlaybackContext({
             libraryItemId: "mal:48549",
             seriesId: "mal:48549",
             imdbId: "tt9679542",
@@ -874,7 +967,7 @@ describe("Stremio sync MVP", () => {
     });
 
     it("rejects different IMDb IDs even when names and source position match", async () => {
-        vi.mocked(context.readStremioPlaybackContext).mockReturnValue({
+        mockPlaybackContext({
             libraryItemId: "tt0000001",
             imdbId: "tt0000001",
             videoId: "tt0000001:4:35",
@@ -907,7 +1000,7 @@ describe("Stremio sync MVP", () => {
     });
 
     it("rejects provider ID conflict when no IMDb match is available", async () => {
-        vi.mocked(context.readStremioPlaybackContext).mockReturnValue({
+        mockPlaybackContext({
             libraryItemId: "mal:111",
             seriesId: "mal:111",
             imdbId: null,
@@ -943,7 +1036,7 @@ describe("Stremio sync MVP", () => {
 
     it("dedupes repeated playback-context-mismatch detail logs for the same fingerprint", async () => {
         const consoleLogSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
-        vi.mocked(context.readStremioPlaybackContext).mockReturnValue({
+        mockPlaybackContext({
             libraryItemId: "tt7654321",
             imdbId: "tt7654321",
             videoId: "tt7654321:1:2",
@@ -977,7 +1070,7 @@ describe("Stremio sync MVP", () => {
     });
 
     it("skips stale same-title split-part context when canonical episode differs", async () => {
-        vi.mocked(context.readStremioPlaybackContext).mockReturnValue({
+        mockPlaybackContext({
             libraryItemId: "tt9679542",
             imdbId: "tt9679542",
             videoId: "tt9679542:4:29",
@@ -1010,7 +1103,7 @@ describe("Stremio sync MVP", () => {
     });
 
     it("skips canonical mismatch when title and IMDb identity are stale", async () => {
-        vi.mocked(context.readStremioPlaybackContext).mockReturnValue({
+        mockPlaybackContext({
             libraryItemId: "tt9679542",
             imdbId: null,
             videoId: "tt9679542:4:30",
@@ -1041,7 +1134,7 @@ describe("Stremio sync MVP", () => {
     });
 
     it("rejects stale Jujutsu Kaisen context during Dr. Stone playback", async () => {
-        vi.mocked(context.readStremioPlaybackContext).mockReturnValue({
+        mockPlaybackContext({
             libraryItemId: "mal:57658",
             seriesId: "mal:57658",
             imdbId: "tt12343534",
@@ -1087,7 +1180,7 @@ describe("Stremio sync MVP", () => {
     });
 
     it("skips partial series context when season is missing", async () => {
-        vi.mocked(context.readStremioPlaybackContext).mockReturnValue({
+        mockPlaybackContext({
             libraryItemId: "tt1234567",
             imdbId: "tt1234567",
             videoId: "tt1234567:1:2",
@@ -1107,7 +1200,7 @@ describe("Stremio sync MVP", () => {
     });
 
     it("skips partial series context when episode is missing", async () => {
-        vi.mocked(context.readStremioPlaybackContext).mockReturnValue({
+        mockPlaybackContext({
             libraryItemId: "tt1234567",
             imdbId: "tt1234567",
             videoId: "tt1234567:1:2",
@@ -1127,7 +1220,7 @@ describe("Stremio sync MVP", () => {
     });
 
     it("skips same-position series context when title identity does not match", async () => {
-        vi.mocked(context.readStremioPlaybackContext).mockReturnValue({
+        mockPlaybackContext({
             libraryItemId: "tt7654321",
             imdbId: null,
             videoId: "tt7654321:1:2",
@@ -1155,7 +1248,7 @@ describe("Stremio sync MVP", () => {
     });
 
     it("skips same-position generic context name that is only a substring of playback title", async () => {
-        vi.mocked(context.readStremioPlaybackContext).mockReturnValue({
+        mockPlaybackContext({
             libraryItemId: "tt7654321",
             imdbId: null,
             videoId: "tt7654321:1:2",
@@ -1183,7 +1276,7 @@ describe("Stremio sync MVP", () => {
     });
 
     it("skips same-position tiny context name contained in unrelated playback fields", async () => {
-        vi.mocked(context.readStremioPlaybackContext).mockReturnValue({
+        mockPlaybackContext({
             libraryItemId: "tt7654321",
             imdbId: null,
             videoId: "tt7654321:1:2",
@@ -1228,7 +1321,7 @@ describe("Stremio sync MVP", () => {
     });
 
     it("syncs same-position series context when localized conjunction differs (e.g. Rick e Morty vs Rick and Morty)", async () => {
-        vi.mocked(context.readStremioPlaybackContext).mockReturnValue({
+        mockPlaybackContext({
             libraryItemId: "tt2861424",
             imdbId: "tt2861424",
             videoId: "tt2861424:1:2",
@@ -1312,7 +1405,7 @@ describe("Stremio sync MVP", () => {
     });
 
     it("does not set season/episode for movie items", async () => {
-        vi.mocked(context.readStremioPlaybackContext).mockReturnValue({
+        mockPlaybackContext({
             libraryItemId: "tt1234567",
             imdbId: "tt1234567",
             videoId: "tt1234567",

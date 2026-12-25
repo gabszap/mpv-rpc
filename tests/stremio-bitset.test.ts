@@ -199,7 +199,7 @@ describe("Stremio watched bitset helpers", () => {
             expect(result.watched).toBe(watched);
         });
 
-        it("updates anchor to most recently watched episode, not highest index", () => {
+        it("keeps the highest watched video as the anchor when an earlier episode is marked", () => {
             const videoIds = ["tt1:1:1", "tt1:1:2", "tt1:1:3", "tt1:1:4", "tt1:1:5"];
             const videoCount = videoIds.length;
 
@@ -209,15 +209,41 @@ describe("Stremio watched bitset helpers", () => {
             expect(decoded1.anchorVideoId).toBe("tt1:1:5");
             expect(decoded1.anchorLength).toBe(5);
 
-            // Now watch episode 2 — anchor should update to episode 2
+            // Now watch episode 2. The anchor still points to 5.
             const step2 = markEpisodeWatched(step1.watched, videoCount, "tt1:1:2", videoIds);
             const decoded2 = decodeWatched(step2.watched, videoCount);
-            expect(decoded2.anchorVideoId).toBe("tt1:1:2");
-            expect(decoded2.anchorLength).toBe(2);
+            expect(decoded2.anchorVideoId).toBe("tt1:1:5");
+            expect(decoded2.anchorLength).toBe(5);
 
             // Both episodes should still be marked as watched
             expect(decoded2.watchedEpisodes[1]).toBe(true); // ep 2
             expect(decoded2.watchedEpisodes[4]).toBe(true); // ep 5
+        });
+
+        it("realigns upstream watched data when an episode is inserted before the anchor", () => {
+            const oldIds = Array.from({ length: 9 }, (_, i) => `tt2934286:1:${i + 1}`);
+            const videoIds = ["tt2934286:0:1", ...oldIds];
+            const upstream = "tt2934286:1:5:5:eJyTZwAAAEAAIA==";
+            const marked = markEpisodeWatched(upstream, 10, "tt2934286:1:9", videoIds, oldIds);
+            expect(decodeWatched(marked.watched, 10)).toEqual({
+                anchorVideoId: "tt2934286:1:9",
+                anchorLength: 10,
+                watchedEpisodes: [false, true, true, true, true, true, false, false, false, true],
+            });
+        });
+
+        it("refuses to guess which episodes moved when an old catalog is unavailable", () => {
+            const oldIds = Array.from({ length: 9 }, (_, i) => `tt2934286:1:${i + 1}`);
+            const videoIds = [...oldIds.slice(0, 2), "tt2934286:1:0", ...oldIds.slice(2)];
+            const upstream = "tt2934286:1:5:5:eJyTZwAAAEAAIA==";
+            expect(() => markEpisodeWatched(upstream, 10, "tt2934286:1:9", videoIds)).toThrow("previous catalog");
+        });
+
+        it("refuses to overwrite watched data when the anchor has disappeared", () => {
+            const upstream = "tt2934286:1:5:5:eJyTZwAAAEAAIA==";
+            expect(() => markEpisodeWatched(upstream, 2, "tt2934286:1:1", ["tt2934286:1:1", "tt2934286:1:2"])).toThrow(
+                "anchor",
+            );
         });
 
         it("throws if videoId is not in the list", () => {

@@ -12,23 +12,13 @@ vi.mock("../src/core/config", () => ({
     },
 }));
 
-// Mock trakt-sync/api so importing auto-fetch.ts doesn't pull in axios +
-// the full trakt axios instance (which is constructed at module-load time
-// and would otherwise need a real config.trakt object).
-vi.mock("../src/trakt-sync/api", () => ({
-    normalizeTitle: (s: string) =>
-        s
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, " ")
-            .trim(),
-}));
-
 // Mock node:fs so readSharedConfig returns a known config without touching disk.
 vi.mock("node:fs", async () => {
     const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
     return {
         ...actual,
         readFileSync: vi.fn(),
+        statSync: vi.fn(() => ({ mtimeMs: Date.now() })),
     };
 });
 
@@ -160,6 +150,94 @@ describe("checkAndTriggerAutoFetch — single-flight guard", () => {
             typeof u === "string" ? u.endsWith("/auto-fetch") : u.toString().endsWith("/auto-fetch"),
         );
         expect(autoFetchCall).toBeDefined();
+    });
+
+    it.each([
+        "Tantei wa Mou, Shindeiru.",
+        "Creed",
+    ])("recovers the next Steel Ball Run episode when legacy metadata says %s", async (name) => {
+        readFileSyncMock.mockReturnValue(
+            JSON.stringify({
+                ...SHARED_CONFIG,
+                stremioMeta: {
+                    libraryItemId: "mal:61469",
+                    seriesId: "mal:61469",
+                    imdbId: "tt2359704",
+                    videoId: "tt2359704:6:11",
+                    name,
+                    type: "series",
+                    season: 6,
+                    episode: 11,
+                },
+            }),
+        );
+        const { checkAndTriggerAutoFetch } = await importAutoFetchModule();
+        await checkAndTriggerAutoFetch(
+            makeMpvData({
+                imdb_id: undefined,
+                mal_id: 61469,
+                series_title: "Steel Ball Run: JoJo's Bizarre Adventure",
+                filename: "Steel.Ball.Run.S06E11.mkv",
+                season: 6,
+                episode: 11,
+            }),
+        );
+
+        const call = fetchMock.mock.calls.find(([url]) => String(url).endsWith("/auto-fetch"));
+        expect(call).toBeDefined();
+        expect(JSON.parse(String((call?.[1] as RequestInit).body))).toMatchObject({
+            name: "Steel Ball Run: JoJo's Bizarre Adventure",
+            libraryItemId: "mal:61469",
+            imdbId: "tt2359704",
+            videoId: "tt2359704:6:11",
+            season: 6,
+            episode: 11,
+        });
+    });
+
+    it("rejects a conflicting MAL ID even when the title and IMDb match", async () => {
+        readFileSyncMock.mockReturnValue(
+            JSON.stringify({
+                ...SHARED_CONFIG,
+                stremioMeta: { ...SHARED_CONFIG.stremioMeta, libraryItemId: "mal:61469", seriesId: "mal:61469" },
+            }),
+        );
+        const { checkAndTriggerAutoFetch } = await importAutoFetchModule();
+        await checkAndTriggerAutoFetch(makeMpvData({ mal_id: 9999 }));
+        expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("does not use IDs copied from bridge metadata to validate that same context", async () => {
+        readFileSyncMock.mockReturnValue(
+            JSON.stringify({
+                ...SHARED_CONFIG,
+                stremioMeta: { ...SHARED_CONFIG.stremioMeta, libraryItemId: "mal:61469", name: "Creed" },
+            }),
+        );
+        const { checkAndTriggerAutoFetch } = await importAutoFetchModule();
+        await checkAndTriggerAutoFetch(
+            makeMpvData({
+                mal_id: 61469,
+                stremioObservedIds: { mal_id: null },
+            }),
+        );
+        expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("can recover an episode without seeking once its context becomes valid", async () => {
+        const { checkAndTriggerAutoFetch } = await importAutoFetchModule();
+        readFileSyncMock.mockReturnValue(
+            JSON.stringify({
+                ...SHARED_CONFIG,
+                stremioMeta: { ...SHARED_CONFIG.stremioMeta, imdbId: "tt9999999" },
+            }),
+        );
+        await checkAndTriggerAutoFetch(makeMpvData());
+        expect(fetchMock).not.toHaveBeenCalled();
+
+        readFileSyncMock.mockReturnValue(JSON.stringify(SHARED_CONFIG));
+        await checkAndTriggerAutoFetch(makeMpvData());
+        expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/auto-fetch"))).toHaveLength(1);
     });
 
     it("sends configured providers with the auto-fetch request", async () => {

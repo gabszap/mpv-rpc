@@ -14,6 +14,7 @@ import { type ParsedFilename, parseFilename } from "../core/parser";
 import { normalizeTitleTokens } from "../core/title-tokens";
 import { normalizeTvdbLanguageCode } from "../providers/tvdb";
 import { readStremioPlaybackContext, type StremioPlaybackContext } from "../stremio-sync/context";
+import { getCanonicalStremioIdentity, parseEpisodePositionFromFilename } from "../stremio-sync/identity";
 
 /**
  * Normalize titles for a conservative bridge-context compatibility check.
@@ -40,7 +41,7 @@ function titlesHaveSafeTokenOverlap(contextName: string | null, playbackTitle: s
     return matchingTokens / shorterTokens.length >= 0.8;
 }
 
-type StremioPlaybackPosition = Pick<MpvData, "series_title" | "season" | "episode">;
+type StremioPlaybackPosition = Pick<MpvData, "series_title" | "season" | "episode"> & { sourceFilename?: string };
 
 function isStremioIdentitySafeForPlayback(context: StremioPlaybackContext, data: StremioPlaybackPosition): boolean {
     if (!context.imdbId) {
@@ -83,15 +84,36 @@ function readProviderIdFromContext(context: StremioPlaybackContext, provider: "m
     return null;
 }
 
-export function readStremioPlaybackIdentity(data: StremioPlaybackPosition): {
+export function readStremioPlaybackIdentity(
+    data: StremioPlaybackPosition | MpvData,
+    binding?: Pick<MpvData, "mpvPid" | "path">,
+): {
     imdbId?: string;
     type?: "series" | "movie";
     malId?: number;
     tvdbId?: number;
     kitsuId?: number;
 } {
-    const context = readStremioPlaybackContext(Date.now());
-    if (!context || !isStremioIdentitySafeForPlayback(context, data)) {
+    const context = readStremioPlaybackContext(binding ?? Date.now());
+    if (!context) return {};
+    if (context.sessionId) {
+        if ("filename" in data) {
+            if (!getCanonicalStremioIdentity(context, data)) return {};
+        } else {
+            const earlyEvidence =
+                context.libraryItemId === context.imdbId ||
+                !context.imdbId ||
+                (context.mappingVerified && context.videoId && context.catalogVideoIds?.includes(context.videoId));
+            if (!earlyEvidence) return {};
+            const explicit = parseEpisodePositionFromFilename(data.sourceFilename ?? "");
+            if (
+                explicit.season !== null &&
+                (explicit.season !== context.season || explicit.episode !== context.episode)
+            ) {
+                return {};
+            }
+        }
+    } else if (!isStremioIdentitySafeForPlayback(context, data)) {
         return {};
     }
 
@@ -116,6 +138,7 @@ export interface MpvData {
     episode_title: string | null;
     filename: string;
     path?: string;
+    mpvPid?: number;
     pause: boolean;
     percent_pos: number;
     time_pos: number;
@@ -129,6 +152,7 @@ export interface MpvData {
     type?: string; // For Stremio sync
     tvdb_id?: number; // For Stremio fallback tracking
     kitsu_id?: number; // For Stremio fallback tracking
+    stremioObservedIds?: Pick<MpvData, "imdb_id" | "mal_id" | "tvdb_id" | "kitsu_id">;
     media_kind?: "movie" | "series"; // Set when TMDb resolved the metadata
     year?: number; // Release year from TMDb
     tmdb_id?: number;
@@ -277,6 +301,12 @@ export function disconnect(): void {
  */
 export function getConnectionStatus(): boolean {
     return isConnected;
+}
+
+export async function isMpvPlaybackCurrent(data: Pick<MpvData, "mpvPid" | "path">): Promise<boolean> {
+    if (!data.mpvPid || !data.path || !isConnected) return false;
+    const [pid, currentPath] = await Promise.all([getProperty("pid"), getProperty("path")]);
+    return pid === data.mpvPid && currentPath === data.path;
 }
 
 /**
@@ -552,10 +582,11 @@ export async function getMpvData(): Promise<MpvData | null> {
 
     try {
         // Get primary identifiers from MPV
-        const [filename, rawMediaTitle, currentPath] = await Promise.all([
+        const [filename, rawMediaTitle, currentPath, mpvPid] = await Promise.all([
             getProperty("filename/no-ext"),
             getProperty("media-title"),
             getProperty("path"),
+            getProperty("pid"),
         ]);
 
         // Sanitize media-title to remove tracker/subtitle metadata
@@ -681,11 +712,16 @@ export async function getMpvData(): Promise<MpvData | null> {
 
         // The Stremio context is read before the lookup, against the parsed title, so that a
         // movie from Stremio can be routed to TMDb. A context for another title yields nothing.
-        const earlyStremioIdentity = readStremioPlaybackIdentity({
-            series_title: parsed.series_title,
-            season: parsed.season,
-            episode: parsed.episode,
-        });
+        const binding = Number.isSafeInteger(mpvPid) ? { mpvPid, path: currentPath } : undefined;
+        const earlyStremioIdentity = readStremioPlaybackIdentity(
+            {
+                series_title: parsed.series_title,
+                season: parsed.season,
+                episode: parsed.episode,
+                sourceFilename: filename,
+            },
+            binding,
+        );
 
         // Fetch metadata: TMDb for movies and non-anime series, the anime providers otherwise
         const routed = await routeMetadata(
@@ -718,6 +754,7 @@ export async function getMpvData(): Promise<MpvData | null> {
             metadataSourceProvider: null,
         };
         const { coverImage, seriesTitle, episodeTitle, malId, totalEpisodes, adjustedEpisode } = metadata;
+        const kitsuId = metadata.animeIds?.kitsu;
 
         const mpvData: MpvData = {
             media_title: parsed.full_title,
@@ -727,6 +764,7 @@ export async function getMpvData(): Promise<MpvData | null> {
             episode_title: episodeTitle,
             filename: filename,
             path: typeof currentPath === "string" ? currentPath : undefined,
+            ...(Number.isSafeInteger(mpvPid) ? { mpvPid } : {}),
             pause: pause === true,
             percent_pos: typeof percent_pos === "number" ? percent_pos : 0,
             time_pos: typeof time_pos === "number" ? time_pos : 0,
@@ -734,6 +772,7 @@ export async function getMpvData(): Promise<MpvData | null> {
             artist: typeof artist === "string" ? artist : "N/A",
             cover_image: coverImage,
             mal_id: malId,
+            ...(kitsuId && /^\d+$/.test(kitsuId) ? { kitsu_id: Number(kitsuId) } : {}),
             total_episodes: totalEpisodes,
             adjusted_episode: adjustedEpisode,
             playlistPos: typeof playlistPos === "number" ? playlistPos : 0,
@@ -751,10 +790,19 @@ export async function getMpvData(): Promise<MpvData | null> {
         // A TMDb title can be translated, so it is not compared with the Stremio name again;
         // the identity already validated against the parsed title is reused.
         const stremioIdentity =
-            routed.pipeline === "media" ? earlyStremioIdentity : readStremioPlaybackIdentity(mpvData);
+            routed.pipeline === "media" && !binding
+                ? earlyStremioIdentity
+                : readStremioPlaybackIdentity(mpvData, binding);
+
+        if (mpvData.mpvPid && !(await isMpvPlaybackCurrent(mpvData))) return null;
 
         return {
             ...mpvData,
+            stremioObservedIds: {
+                mal_id: mpvData.mal_id,
+                tvdb_id: mpvData.tvdb_id,
+                kitsu_id: mpvData.kitsu_id,
+            },
             imdb_id: stremioIdentity.imdbId,
             type: stremioIdentity.type,
             mal_id: mpvData.mal_id || stremioIdentity.malId || null,

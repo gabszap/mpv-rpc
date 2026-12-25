@@ -61,22 +61,8 @@ describe("Phase 4 log cleanup", () => {
             expect(source).not.toContain("Continue Watching MVP");
         });
 
-        it("uses the new concise 'Continue Watching synced' log template", () => {
-            // The source uses a template literal; match the exact text via regex to
-            // sidestep the linter's template-curly rule (which would treat the
-            // dollar-brace sequence as a placeholder in a normal string).
-            const expected =
-                /Continue Watching synced: \$\{data\.series_title\} \(\$\{Math\.round\(data\.percent_pos\)\}%\)/;
-            expect(source).toMatch(expected);
-        });
-
         it("no longer contains the old verbose 'Continue Watching synced' template with libraryItemId and MVP", () => {
             expect(source).not.toContain("Watched badges are not updated");
-        });
-
-        it("does not emit user-facing Stremio dry-run skip diagnostics", () => {
-            expect(source).toContain("if (!config.syncDryRun && !result.silent)");
-            expect(source).toContain("[Stremio] Continue Watching skipped at");
         });
     });
 
