@@ -2,6 +2,42 @@
 
 This file is managed by semantic-release.
 
+## [2.0.0](https://github.com/gabszap/mpv-rpc/compare/bridge-v1.13.0...bridge-v2.0.0) (2026-12-25)
+
+### ⚠ BREAKING CHANGES
+
+* **stremio:** Library sync requires the updated bridge and userscript. Reopen the item from the intended profile to replace the legacy playback authorization.
+
+Co-Authored-By: GPT 6.2 Sol <codex@users.noreply.github.com>
+
+### Features
+
+* **stremio:** expose playback preferences in the userscript ([e459a58](https://github.com/gabszap/mpv-rpc/commit/e459a581127c184ad88c11be1b1cd2648bcda734))
+* **stremio:** link direct URLs to a selected episode ([6848263](https://github.com/gabszap/mpv-rpc/commit/684826377084a68dcf0c9e7ea3f4774ce508b2e9))
+* **stremio:** play a selected stream from its context menu ([bf3e6d0](https://github.com/gabszap/mpv-rpc/commit/bf3e6d0a964c84f44213f536f6d1a1fbb2ce8c2d))
+* **stremio:** queue unwatched episodes from anime addons ([9f96848](https://github.com/gabszap/mpv-rpc/commit/9f96848351c8d3627bb0afc5143a41606f32a22e))
+* **stremio:** queue upcoming unwatched episodes ([10823e0](https://github.com/gabszap/mpv-rpc/commit/10823e0d206da81de04eb6050a5a2e2155c9f359))
+* **stremio:** resume the selected item from remote progress ([98f251f](https://github.com/gabszap/mpv-rpc/commit/98f251f13b5b88f2976a3f13c9036ab57d6d3388))
+* **stremio:** share metadata resolution and add diagnostics ([dd9c8d4](https://github.com/gabszap/mpv-rpc/commit/dd9c8d495cefacaae57758b1a0ecc27c169da4b3))
+* **stremio:** show an on-page notice for ask resume ([ade3c81](https://github.com/gabszap/mpv-rpc/commit/ade3c8187ecd4d6e69bc8a84728637bd08c680c6))
+* **stremio:** show the ask resume message in a modal ([31b0df9](https://github.com/gabszap/mpv-rpc/commit/31b0df949a3af4e20638b573ceee89ffbb8ad957))
+
+### Bug Fixes
+
+* **stremio:** bind AutoFetch to the active playback session ([3999658](https://github.com/gabszap/mpv-rpc/commit/3999658ce9631cc382e60ca4936285fbe3598447))
+* **stremio:** bind library sync to the active profile ([0096bd9](https://github.com/gabszap/mpv-rpc/commit/0096bd99c40ed45dbe46a65a77d696cb07d3ee7f))
+* **stremio:** clear legacy playback associations explicitly ([bf7d299](https://github.com/gabszap/mpv-rpc/commit/bf7d299178fa18daccb4d4a30c4095b80a099d42))
+* **stremio:** consolidate playback preference choices ([77afd60](https://github.com/gabszap/mpv-rpc/commit/77afd60202bbc18e03e8fceac737b6865def294c))
+* **stremio:** integrate userscript preferences into existing settings ([fec057e](https://github.com/gabszap/mpv-rpc/commit/fec057e5c86e2d7305f507dddac90bd1ad2cb3f7))
+* **stremio:** keep library help inside the settings panel ([f54ea47](https://github.com/gabszap/mpv-rpc/commit/f54ea479712de70ba8be26377d04ff58a73a93b7))
+* **stremio:** keep profile monitoring active after settings close ([65be159](https://github.com/gabszap/mpv-rpc/commit/65be159dbfccf07f6036baf89f265a5ca0b4b58d))
+* **stremio:** launch the MPV player directly on Windows ([b050114](https://github.com/gabszap/mpv-rpc/commit/b0501147a218018a15d3b352045fc743c3a0fc8f))
+* **stremio:** open library help on activation ([b9f68ae](https://github.com/gabszap/mpv-rpc/commit/b9f68ae316221263866950b209e2e0b43d3bbe57))
+* **stremio:** realign shifted watched bitsets by anchor offset ([a22b3a0](https://github.com/gabszap/mpv-rpc/commit/a22b3a0601a9eab7c726b635ea24f4bc0ae89172))
+* **stremio:** revoke logged-out sessions and bound shutdown ([5b54ea0](https://github.com/gabszap/mpv-rpc/commit/5b54ea08f396c17ef1bb3e99777ae54c9075a83e))
+* **stremio:** save progress on exit automatically ([cfc44e0](https://github.com/gabszap/mpv-rpc/commit/cfc44e0c60a34c135c345b7ef4377b737ea84644))
+* **stremio:** stack bridge notifications without overlap ([2a0599a](https://github.com/gabszap/mpv-rpc/commit/2a0599a5bdd364878bb6c9302fd1e57293ea1e04))
+
 ## [1.13.0](https://github.com/gabszap/mpv-rpc/compare/bridge-v1.12.1...bridge-v1.13.0) (2026-11-09)
 
 ### Features
