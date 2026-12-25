@@ -1,8 +1,8 @@
 // HTTP communication with the local bridge server (config sync, /play, health).
 
-import { CONFIG } from "./constants.js";
-import { STREMIO_PLAYBACK_PROTOCOL, diagnosticSessionId, diagnosticVersion } from "../../shared/stremio-protocol.js";
 import { verifyCatalogVideoIds } from "../../shared/stremio-metadata.js";
+import { diagnosticSessionId, diagnosticVersion, STREMIO_PLAYBACK_PROTOCOL } from "../../shared/stremio-protocol.js";
+import { CONFIG } from "./constants.js";
 import { log } from "./logging.js";
 import { fingerprintStremioProfile, readActiveStremioProfile } from "./profile-auth.js";
 import { settings } from "./settings.js";

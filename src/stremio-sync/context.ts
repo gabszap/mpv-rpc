@@ -1,7 +1,7 @@
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { STREMIO_PLAYBACK_PROTOCOL, diagnosticSessionId } from "../../stremio-mpv-bridge/shared/stremio-protocol";
+import { diagnosticSessionId, STREMIO_PLAYBACK_PROTOCOL } from "../../stremio-mpv-bridge/shared/stremio-protocol";
 import type { MpvData } from "../integrations/mpv";
 import { getCurrentEpisodePosition, hasIndependentPlaybackIdMatch, isPlaybackContextMatchingData } from "./identity";
 

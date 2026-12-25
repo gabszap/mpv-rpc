@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { readPlaylistHistory } from "../stremio-mpv-bridge/playlist-history.js";
 import { encodeWatched } from "../src/stremio-sync/bitset";
+import { readPlaylistHistory } from "../stremio-mpv-bridge/playlist-history.js";
 
 const profile = { authKey: "fixture-token", profileId: "fixture-profile" };
 const target = { libraryItemId: "mal:61469", videoId: "tt2359704:6:9" };

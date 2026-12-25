@@ -51,39 +51,6 @@
     mod
   ));
 
-  // stremio-mpv-bridge/shared/stremio-protocol.js
-  var require_stremio_protocol = __commonJS({
-    "stremio-mpv-bridge/shared/stremio-protocol.js"(exports, module) {
-      var STREMIO_PLAYBACK_PROTOCOL2 = 1;
-      function diagnosticVersion2(value) {
-        return typeof value === "string" && value.length <= 40 && /^\d+\.\d+\.\d+(?:[-+][a-z0-9.-]+)?$/i.test(value) ? value : void 0;
-      }
-      function diagnosticMediaId(value) {
-        return typeof value === "string" && /^(?:tt\d+|(?:mal|kitsu|anilist|tvdb|tmdb):\d+)(?::\d+(?::\d+)?)?$/i.test(value) && value.length <= 128 ? value : void 0;
-      }
-      function diagnosticSessionId2(value) {
-        return typeof value === "string" && /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(value) ? value : void 0;
-      }
-      function diagnosticMetadata(context) {
-        const nameSource = context?.nameSource;
-        const metadataOrigin = context?.metadataOrigin;
-        return {
-          libraryItemId: diagnosticMediaId(context?.libraryItemId),
-          videoId: diagnosticMediaId(context?.videoId),
-          nameSource: nameSource === "metadata-by-id" || nameSource === "verified-playback" ? nameSource : "unknown",
-          metadataOrigin: nameSource === "metadata-by-id" && (metadataOrigin === "cinemeta" || metadataOrigin === "addon") ? metadataOrigin : void 0
-        };
-      }
-      module.exports = {
-        STREMIO_PLAYBACK_PROTOCOL: STREMIO_PLAYBACK_PROTOCOL2,
-        diagnosticMediaId,
-        diagnosticMetadata,
-        diagnosticSessionId: diagnosticSessionId2,
-        diagnosticVersion: diagnosticVersion2
-      };
-    }
-  });
-
   // stremio-mpv-bridge/shared/stremio-metadata.js
   var require_stremio_metadata = __commonJS({
     "stremio-mpv-bridge/shared/stremio-metadata.js"(exports, module) {
@@ -192,6 +159,39 @@
         readStremioMetadata,
         stremioMetadataUrl,
         verifyCatalogVideoIds: verifyCatalogVideoIds2
+      };
+    }
+  });
+
+  // stremio-mpv-bridge/shared/stremio-protocol.js
+  var require_stremio_protocol = __commonJS({
+    "stremio-mpv-bridge/shared/stremio-protocol.js"(exports, module) {
+      var STREMIO_PLAYBACK_PROTOCOL2 = 1;
+      function diagnosticVersion2(value) {
+        return typeof value === "string" && value.length <= 40 && /^\d+\.\d+\.\d+(?:[-+][a-z0-9.-]+)?$/i.test(value) ? value : void 0;
+      }
+      function diagnosticMediaId(value) {
+        return typeof value === "string" && /^(?:tt\d+|(?:mal|kitsu|anilist|tvdb|tmdb):\d+)(?::\d+(?::\d+)?)?$/i.test(value) && value.length <= 128 ? value : void 0;
+      }
+      function diagnosticSessionId2(value) {
+        return typeof value === "string" && /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(value) ? value : void 0;
+      }
+      function diagnosticMetadata(context) {
+        const nameSource = context?.nameSource;
+        const metadataOrigin = context?.metadataOrigin;
+        return {
+          libraryItemId: diagnosticMediaId(context?.libraryItemId),
+          videoId: diagnosticMediaId(context?.videoId),
+          nameSource: nameSource === "metadata-by-id" || nameSource === "verified-playback" ? nameSource : "unknown",
+          metadataOrigin: nameSource === "metadata-by-id" && (metadataOrigin === "cinemeta" || metadataOrigin === "addon") ? metadataOrigin : void 0
+        };
+      }
+      module.exports = {
+        STREMIO_PLAYBACK_PROTOCOL: STREMIO_PLAYBACK_PROTOCOL2,
+        diagnosticMediaId,
+        diagnosticMetadata,
+        diagnosticSessionId: diagnosticSessionId2,
+        diagnosticVersion: diagnosticVersion2
       };
     }
   });
@@ -557,14 +557,14 @@
     }
   });
 
+  // stremio-mpv-bridge/userscript/src/bridge-api.js
+  var import_stremio_metadata = __toESM(require_stremio_metadata());
+  var import_stremio_protocol = __toESM(require_stremio_protocol());
+
   // stremio-mpv-bridge/userscript/src/constants.js
   var CONFIG = {
     SERVER_URL: "http://localhost:9632"
   };
-
-  // stremio-mpv-bridge/userscript/src/bridge-api.js
-  var import_stremio_protocol = __toESM(require_stremio_protocol());
-  var import_stremio_metadata = __toESM(require_stremio_metadata());
 
   // stremio-mpv-bridge/userscript/src/logging.js
   function log(...args) {

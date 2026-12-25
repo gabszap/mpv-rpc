@@ -20,8 +20,8 @@ import {
     chooseStremioResume,
     flushStremioPlayback,
     prepareStremioResume,
-    stopStremioPlayback,
     type StremioResumeChoice,
+    stopStremioPlayback,
     updateStremioPlayback,
 } from "./stremio-sync/playback";
 import { getUser } from "./trakt-sync/api";
