@@ -274,6 +274,7 @@ async function sendToMPVInner(playlist, title, isCurrent) {
                 stremioProfileMonitor: monitorId,
                 stremioContext: buildBridgeStremioMeta(title),
                 playlistHistoryMode: title.playlistHistoryMode,
+                stremioSettings: title.stremioSettings,
                 playbackProtocol: STREMIO_PLAYBACK_PROTOCOL,
                 userscriptVersion: getUserscriptVersion(),
             }),
@@ -288,14 +289,17 @@ async function sendToMPVInner(playlist, title, isCurrent) {
                     );
                     return;
                 }
+                let profileBound = false;
                 try {
-                    const diagnosticId = diagnosticSessionId(JSON.parse(r.responseText)?.diagnosticId);
+                    const response = JSON.parse(r.responseText);
+                    const diagnosticId = diagnosticSessionId(response?.diagnosticId);
                     if (diagnosticId) log("[Bridge] Playback diagnostic ID", diagnosticId);
+                    profileBound = response?.profileBound === true;
                 } catch {
                     // Older bridge builds may omit a session ID.
                 }
                 void revokeChangedStremioProfile();
-                resolve();
+                resolve(profileBound);
             },
             onerror: () => reject(new Error("Connection failed")),
         });

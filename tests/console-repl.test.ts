@@ -32,3 +32,23 @@ it("passes the opening and choice from a resume command", () => {
     input.end("resume 17 local\n");
     expect(onChoice).toHaveBeenCalledWith(17, "local");
 });
+
+it.each([
+    ["1", "stremio"],
+    ["2", "local"],
+    ["3", "start"],
+])("selects %s for the current Stremio offer", (inputChoice, choice) => {
+    const repl = new ConsoleRepl(() => 17);
+    const onChoice = vi.fn();
+    repl.on("resumeChoice", onChoice);
+    input.end(`${inputChoice}\n`);
+    expect(onChoice).toHaveBeenCalledExactlyOnceWith(17, choice);
+});
+
+it("ignores numbered choices after the Stremio offer is gone", () => {
+    const repl = new ConsoleRepl(() => undefined);
+    const onChoice = vi.fn();
+    repl.on("resumeChoice", onChoice);
+    input.end("1\n");
+    expect(onChoice).not.toHaveBeenCalled();
+});

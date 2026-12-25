@@ -3,6 +3,13 @@ export function diagnosticMediaId(value: unknown): string | undefined;
 export function diagnosticSessionId(value: unknown): string | undefined;
 export function diagnosticVersion(value: unknown): string | undefined;
 
+export type StremioPlaybackSettings = {
+    resume?: "never" | "ask" | "always";
+    libraryCreation?: "off" | "continue-watching" | "add-to-library";
+};
+
+export function sanitizeStremioSettings(value: unknown): StremioPlaybackSettings;
+
 export function diagnosticMetadata(
     context:
         | {

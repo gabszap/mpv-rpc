@@ -167,6 +167,13 @@
   var require_stremio_protocol = __commonJS({
     "stremio-mpv-bridge/shared/stremio-protocol.js"(exports, module) {
       var STREMIO_PLAYBACK_PROTOCOL2 = 1;
+      function sanitizeStremioSettings3(value) {
+        const { resume, libraryCreation } = value ?? {};
+        return {
+          ...resume === "never" || resume === "ask" || resume === "always" ? { resume } : {},
+          ...libraryCreation === "off" || libraryCreation === "continue-watching" || libraryCreation === "add-to-library" ? { libraryCreation } : {}
+        };
+      }
       function diagnosticVersion2(value) {
         return typeof value === "string" && value.length <= 40 && /^\d+\.\d+\.\d+(?:[-+][a-z0-9.-]+)?$/i.test(value) ? value : void 0;
       }
@@ -191,7 +198,8 @@
         diagnosticMediaId,
         diagnosticMetadata,
         diagnosticSessionId: diagnosticSessionId2,
-        diagnosticVersion: diagnosticVersion2
+        diagnosticVersion: diagnosticVersion2,
+        sanitizeStremioSettings: sanitizeStremioSettings3
       };
     }
   });
@@ -559,7 +567,7 @@
 
   // stremio-mpv-bridge/userscript/src/bridge-api.js
   var import_stremio_metadata = __toESM(require_stremio_metadata());
-  var import_stremio_protocol = __toESM(require_stremio_protocol());
+  var import_stremio_protocol2 = __toESM(require_stremio_protocol());
 
   // stremio-mpv-bridge/userscript/src/constants.js
   var CONFIG = {
@@ -599,6 +607,9 @@
     const digest = await crypto.subtle.digest("SHA-256", bytes);
     return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
   }
+
+  // stremio-mpv-bridge/userscript/src/settings.js
+  var import_stremio_protocol = __toESM(require_stremio_protocol());
 
   // stremio-mpv-bridge/userscript/src/icon-mode.js
   function inferIconMode(legacy) {
@@ -707,16 +718,28 @@
   }
   var settings = {
     // Default to 2 episodes (unified with bridge + RPC); user can override 1..25
-    autoFetch: GM_getValue("autofetch", GM_getValue("autoFetchEnabled", true)),
     extraEpisodes: GM_getValue("extraEpisodes", 2),
     playlistMode: GM_getValue("playlistMode", "batch"),
-    playlistHistoryMode: GM_getValue("playlistHistoryMode", "sequential") === "unwatched" ? "unwatched" : "sequential",
     mpvShortcut: GM_getValue("mpvShortcut", "v"),
     preferredGroup: GM_getValue("preferredGroup", ""),
     preferredQuality: GM_getValue("preferredQuality", ""),
     mpvArgsStr: GM_getValue("mpvArgsStr", ""),
     providers: loadProviders()
   };
+  function readAutoFetchMode() {
+    if (GM_getValue("autofetch", GM_getValue("autoFetchEnabled", true)) === false) return "off";
+    return GM_getValue("playlistHistoryMode", "sequential") === "unwatched" ? "unwatched" : "sequential";
+  }
+  function readStremioPreferences() {
+    return {
+      stremioSettings: {
+        resume: "never",
+        libraryCreation: "off",
+        ...(0, import_stremio_protocol.sanitizeStremioSettings)(GM_getValue("stremioSettings", {}))
+      },
+      playlistHistoryMode: readAutoFetchMode() === "unwatched" ? "unwatched" : "sequential"
+    };
+  }
 
   // stremio-mpv-bridge/userscript/src/url-parser.js
   var SERIES_ID = /^(?:tt\d+|[a-z][\w-]*:\d+)$/i;
@@ -776,7 +799,7 @@
   var checkProfileAgain = false;
   var lastHealthDiagnostic = "";
   function getUserscriptVersion() {
-    return (0, import_stremio_protocol.diagnosticVersion)(typeof GM_info === "undefined" ? void 0 : GM_info.script?.version);
+    return (0, import_stremio_protocol2.diagnosticVersion)(typeof GM_info === "undefined" ? void 0 : GM_info.script?.version);
   }
   function postBridgeJson(route, data, timeout = 3e3) {
     return new Promise((resolve, reject) => {
@@ -951,7 +974,7 @@
             const health = JSON.parse(res.responseText);
             const diagnostic = JSON.stringify({
               userscriptVersion: getUserscriptVersion(),
-              bridgeVersion: (0, import_stremio_protocol.diagnosticVersion)(health?.bridgeVersion),
+              bridgeVersion: (0, import_stremio_protocol2.diagnosticVersion)(health?.bridgeVersion),
               playbackProtocol: Number.isSafeInteger(health?.playbackProtocol) ? health.playbackProtocol : void 0
             });
             if (lastHealthDiagnostic !== diagnostic) {
@@ -1003,7 +1026,8 @@
           stremioProfileMonitor: monitorId,
           stremioContext: buildBridgeStremioMeta(title),
           playlistHistoryMode: title.playlistHistoryMode,
-          playbackProtocol: import_stremio_protocol.STREMIO_PLAYBACK_PROTOCOL,
+          stremioSettings: title.stremioSettings,
+          playbackProtocol: import_stremio_protocol2.STREMIO_PLAYBACK_PROTOCOL,
           userscriptVersion: getUserscriptVersion()
         }),
         onload: (r) => {
@@ -1015,13 +1039,16 @@
             );
             return;
           }
+          let profileBound = false;
           try {
-            const diagnosticId = (0, import_stremio_protocol.diagnosticSessionId)(JSON.parse(r.responseText)?.diagnosticId);
+            const response = JSON.parse(r.responseText);
+            const diagnosticId = (0, import_stremio_protocol2.diagnosticSessionId)(response?.diagnosticId);
             if (diagnosticId) log("[Bridge] Playback diagnostic ID", diagnosticId);
+            profileBound = response?.profileBound === true;
           } catch {
           }
           void revokeChangedStremioProfile();
-          resolve();
+          resolve(profileBound);
         },
         onerror: () => reject(new Error("Connection failed"))
       });
@@ -1036,21 +1063,22 @@
   var toastCounter = 0;
   var MAX_TOASTS = 5;
   var TOAST_DURATION = 3e3;
-  function getToastContainer() {
-    let container = document.getElementById("stremio-mpv-toast-container");
+  function getNotificationStack() {
+    let container = document.getElementById("stremio-mpv-notifications");
     if (!container) {
       container = document.createElement("div");
-      container.id = "stremio-mpv-toast-container";
+      container.id = "stremio-mpv-notifications";
       container.style.cssText = `
             position: fixed;
-            bottom: 20px;
-            left: 50%;
-            transform: translateX(-50%);
+            bottom: 24px;
+            right: clamp(16px, 4vw, 30px);
+            max-width: calc(100vw - 32px);
             display: flex;
-            flex-direction: column-reverse;
-            align-items: center;
+            flex-direction: column;
+            align-items: flex-end;
             gap: 8px;
             z-index: 999999;
+            overflow: visible;
             pointer-events: none;
         `;
       document.body.appendChild(container);
@@ -1058,11 +1086,12 @@
     return container;
   }
   function showToast(message, type = "info") {
-    const container = getToastContainer();
+    const container = getNotificationStack();
     const color = type === "error" ? "#ef4444" : type === "success" ? "#22c55e" : "#3b82f6";
     const toasts = container.querySelectorAll(".stremio-mpv-toast");
     if (toasts.length >= MAX_TOASTS) {
-      toasts[toasts.length - 1].remove();
+      clearTimeout(toasts[0]._dismissTimer);
+      toasts[0].remove();
     }
     const id = `stremio-mpv-toast-${++toastCounter}`;
     const toast = document.createElement("div");
@@ -1073,6 +1102,9 @@
         color: white;
         padding: 10px 20px;
         border-radius: 8px;
+        max-width: 100%;
+        box-sizing: border-box;
+        overflow-wrap: anywhere;
         font-size: 14px;
         font-family: 'Roboto', sans-serif;
         box-shadow: 0 4px 15px rgba(0,0,0,0.3);
@@ -1088,8 +1120,8 @@
       style.id = "mpv-toast-styles";
       style.textContent = `
             @keyframes mpv-toast-in {
-                from { opacity: 0; transform: translateY(12px); }
-                to   { opacity: 1; transform: translateY(0); }
+                from { opacity: 0; transform: translateX(12px); }
+                to   { opacity: 1; transform: translateX(0); }
             }
             @keyframes mpv-toast-out {
                 from { opacity: 1; transform: scale(1); }
@@ -1098,7 +1130,7 @@
         `;
       document.head.appendChild(style);
     }
-    container.prepend(toast);
+    container.appendChild(toast);
     const timer = setTimeout(() => dismissToast(toast), TOAST_DURATION);
     toast._dismissTimer = timer;
   }
@@ -1107,83 +1139,101 @@
     toast._dismissed = true;
     clearTimeout(toast._dismissTimer);
     toast.style.animation = "mpv-toast-out 0.2s ease forwards";
-    toast.addEventListener("animationend", () => toast.remove(), { once: true });
+    toast.addEventListener("animationend", () => removeNotification(toast), { once: true });
+  }
+  function removeNotification(notification) {
+    const stack = notification.parentElement;
+    notification.remove();
+    if (stack && !stack.childElementCount) stack.remove();
+  }
+  function showResumeDialog() {
+    if (document.getElementById("stremio-mpv-resume-dialog")) return;
+    const dialog = document.createElement("dialog");
+    dialog.id = "stremio-mpv-resume-dialog";
+    dialog.setAttribute("aria-labelledby", "stremio-mpv-resume-title");
+    dialog.setAttribute("aria-describedby", "stremio-mpv-resume-message");
+    dialog.innerHTML = `
+        <style>
+            #stremio-mpv-resume-dialog {
+                position: fixed; inset: 0; margin: auto;
+                width: min(420px, calc(100vw - 32px)); height: max-content;
+                max-width: none; max-height: calc(100vh - 32px);
+                box-sizing: border-box; overflow: auto; padding: 24px;
+                background: #181621; color: #eee; color-scheme: dark;
+                border: 1px solid rgba(139, 92, 246, 0.4); border-radius: 16px;
+                box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5);
+                font-family: 'Roboto', sans-serif;
+            }
+            #stremio-mpv-resume-dialog::backdrop { background: rgba(0, 0, 0, 0.55); }
+            #stremio-mpv-resume-title { margin: 0 0 12px; font-size: 20px; color: #eee; }
+            #stremio-mpv-resume-message { margin: 0; font-size: 14px; line-height: 1.5; color: #ccc; }
+            #stremio-mpv-resume-dialog form { display: flex; justify-content: flex-end; margin: 18px 0 0; }
+            #stremio-mpv-resume-dialog button {
+                padding: 10px 18px; border: 0; border-radius: 8px;
+                background: #8b5cf6; color: #fff; cursor: pointer;
+                font-family: inherit; font-size: 14px; font-weight: 600;
+            }
+            #stremio-mpv-resume-dialog button:hover { background: #7c3aed; }
+            #stremio-mpv-resume-dialog button:focus-visible { outline: 2px solid #c4b5fd; outline-offset: 3px; }
+        </style>
+        <h2 id="stremio-mpv-resume-title">Resume from Stremio</h2>
+        <p id="stremio-mpv-resume-message">If a saved position is available, choose <strong>1, 2 or 3</strong> in the MPV-RPC terminal and press Enter. The console gives you 30 seconds to decide.</p>
+        <form method="dialog"><button type="submit" autofocus>Got it</button></form>
+    `;
+    dialog.addEventListener("close", () => dialog.remove(), { once: true });
+    document.body.appendChild(dialog);
+    dialog.showModal();
+  }
+  function showStatusWidget(id, label, title, iconPath, duration) {
+    document.getElementById(id)?.remove();
+    const widget = document.createElement("div");
+    widget.id = id;
+    widget.innerHTML = `
+        <div style="display: flex; align-items: center; gap: 12px;">
+            <div style="width: 40px; height: 40px; flex-shrink: 0; background: rgba(139, 92, 246, 0.2); border-radius: 50%; display: flex; align-items: center; justify-content: center; color: #a78bfa;">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="${iconPath}"/></svg>
+            </div>
+            <div style="display: flex; flex-direction: column; min-width: 0; overflow: hidden;">
+                <span style="font-size: 11px; text-transform: uppercase; color: #a78bfa; font-weight: bold; letter-spacing: 1px; margin-bottom: 2px;">${label}</span>
+                <span class="mpv-notification-title" style="font-size: 14px; color: white; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 250px;"></span>
+            </div>
+        </div>
+    `;
+    const text = widget.querySelector(".mpv-notification-title");
+    text.textContent = title;
+    text.title = title;
+    widget.style.cssText = `
+        max-width: 100%; box-sizing: border-box; pointer-events: auto;
+        background: rgba(15, 15, 20, 0.95);
+        backdrop-filter: blur(25px); -webkit-backdrop-filter: blur(25px);
+        border: 1px solid rgba(139, 92, 246, 0.4);
+        border-radius: 16px; padding: 16px 20px;
+        box-shadow: 0 20px 40px rgba(0,0,0,0.5), 0 0 0 1px rgba(255,255,255,0.05) inset;
+        transition: transform 0.25s ease-out, opacity 0.25s ease;
+        transform: translateX(12px); opacity: 0;
+        font-family: 'Roboto', sans-serif;
+    `;
+    getNotificationStack().appendChild(widget);
+    void widget.offsetWidth;
+    widget.style.transform = "translateX(0)";
+    widget.style.opacity = "1";
+    setTimeout(() => {
+      widget.style.transform = "translateX(12px)";
+      widget.style.opacity = "0";
+      setTimeout(() => removeNotification(widget), 250);
+    }, duration);
   }
   function showNowPlayingWidget(title) {
-    const existing = document.getElementById("mpv-now-playing");
-    if (existing) existing.remove();
-    const widget = document.createElement("div");
-    widget.id = "mpv-now-playing";
-    widget.innerHTML = `
-        <div style="display: flex; align-items: center; gap: 12px;">
-            <div style="width: 40px; height: 40px; background: rgba(139, 92, 246, 0.2); border-radius: 50%; display: flex; align-items: center; justify-content: center; color: #a78bfa;">
-                <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
-            </div>
-            <div style="display: flex; flex-direction: column; overflow: hidden;">
-                <span style="font-size: 11px; text-transform: uppercase; color: #a78bfa; font-weight: bold; letter-spacing: 1px; margin-bottom: 2px;">Now Playing</span>
-                <span style="font-size: 14px; color: white; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 250px;" title="${title}">${title}</span>
-            </div>
-        </div>
-    `;
-    widget.style.cssText = `
-        position: fixed; bottom: 30px; right: 30px;
-        background: rgba(15, 15, 20, 0.95);
-        backdrop-filter: blur(25px); -webkit-backdrop-filter: blur(25px);
-        border: 1px solid rgba(139, 92, 246, 0.4);
-        border-radius: 16px; padding: 16px 20px; z-index: 999999;
-        box-shadow: 0 20px 40px rgba(0,0,0,0.5), 0 0 0 1px rgba(255,255,255,0.05) inset;
-        transition: transform 0.5s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.5s ease;
-        transform: translateY(100px); opacity: 0;
-        font-family: 'Roboto', sans-serif;
-    `;
-    document.body.appendChild(widget);
-    void widget.offsetWidth;
-    widget.classList.add("show");
-    widget.style.transform = "translateY(0)";
-    widget.style.opacity = "1";
-    setTimeout(() => {
-      widget.classList.remove("show");
-      widget.style.transform = "translateY(100px)";
-      widget.style.opacity = "0";
-      setTimeout(() => widget.remove(), 500);
-    }, 6e3);
+    showStatusWidget("mpv-now-playing", "Now Playing", title, "M8 5v14l11-7z", 6e3);
   }
   function showBridgeConnectedToast() {
-    const existing = document.getElementById("mpv-bridge-connected");
-    if (existing) existing.remove();
-    const widget = document.createElement("div");
-    widget.id = "mpv-bridge-connected";
-    widget.innerHTML = `
-        <div style="display: flex; align-items: center; gap: 12px;">
-            <div style="width: 40px; height: 40px; background: rgba(139, 92, 246, 0.2); border-radius: 50%; display: flex; align-items: center; justify-content: center; color: #a78bfa;">
-                <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"/></svg>
-            </div>
-            <div style="display: flex; flex-direction: column; overflow: hidden;">
-                <span style="font-size: 11px; text-transform: uppercase; color: #a78bfa; font-weight: bold; letter-spacing: 1px; margin-bottom: 2px;">MPV Bridge</span>
-                <span style="font-size: 14px; color: white; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 250px;">Bridge Connected</span>
-            </div>
-        </div>
-    `;
-    widget.style.cssText = `
-        position: fixed; bottom: 30px; right: 30px;
-        background: rgba(15, 15, 20, 0.95);
-        backdrop-filter: blur(25px); -webkit-backdrop-filter: blur(25px);
-        border: 1px solid rgba(139, 92, 246, 0.4);
-        border-radius: 16px; padding: 16px 20px; z-index: 999999;
-        box-shadow: 0 20px 40px rgba(0,0,0,0.5), 0 0 0 1px rgba(255,255,255,0.05) inset;
-        transition: transform 0.5s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.5s ease;
-        transform: translateY(100px); opacity: 0;
-        font-family: 'Roboto', sans-serif;
-    `;
-    document.body.appendChild(widget);
-    void widget.offsetWidth;
-    widget.style.transform = "translateY(0)";
-    widget.style.opacity = "1";
-    setTimeout(() => {
-      widget.style.transform = "translateY(100px)";
-      widget.style.opacity = "0";
-      setTimeout(() => widget.remove(), 500);
-    }, 4e3);
+    showStatusWidget(
+      "mpv-bridge-connected",
+      "MPV Bridge",
+      "Bridge Connected",
+      "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z",
+      4e3
+    );
   }
 
   // stremio-mpv-bridge/userscript/src/bridge-polling.js
@@ -1232,6 +1282,9 @@
     lastProfile = null;
     wasBridgeOnline = false;
   }
+
+  // stremio-mpv-bridge/userscript/src/config-modal.js
+  var import_stremio_protocol3 = __toESM(require_stremio_protocol());
 
   // stremio-mpv-bridge/userscript/src/confirm-modal.js
   function showConfirmModal(title, message, onConfirm, confirmText = "Yes", cancelText = "Cancel") {
@@ -1431,6 +1484,7 @@
     const btn = document.getElementById("stremio-mpv-btn");
     btn.classList.add("loading");
     const content = parseCurrentURL();
+    if (content) Object.assign(content, readStremioPreferences());
     const profile = readActiveStremioProfile();
     const navigation = new AbortController();
     playbackRequest = { route, navigation };
@@ -1448,7 +1502,6 @@
       }
       if (!isCurrent()) return;
       const limit = settings.playlistMode === "all" ? 50 : settings.playlistMode === "single" ? 0 : settings.extraEpisodes;
-      content.playlistHistoryMode = settings.playlistHistoryMode;
       const modeText = settings.playlistMode === "all" ? "Load All" : settings.playlistMode === "single" ? "Single" : `Batch | Extra: ${settings.extraEpisodes}`;
       notify(`Mode: ${modeText}`, "info");
       let meta = await resolveRouteMetadata(content, activeProviders, limit, isCurrent, navigation.signal);
@@ -1477,9 +1530,7 @@
         showToast("No streams found", "error");
         return;
       }
-      await sendToMPV(playlist, content, isCurrent);
-      showToast(`Opening ${playlist.length} item(s) in MPV`, "success");
-      showNowPlayingWidget(playlist[0].title || content.name || "Unknown Video");
+      await openStremioPlaylist(playlist, content, isCurrent);
     } catch (error) {
       if (!isCurrent()) return;
       log("Error:", error);
@@ -1490,6 +1541,57 @@
         playbackRequest = null;
         btn.classList.remove("loading");
       }
+    }
+  }
+  async function openStremioPlaylist(playlist, content, isCurrent, requireProfile = false) {
+    const profileBound = await sendToMPV(playlist, content, isCurrent);
+    if (!isCurrent()) return;
+    if (requireProfile && !profileBound) {
+      showToast("MPV opened, but the Stremio profile could not be linked.", "error");
+      return;
+    }
+    showToast(`Opening ${playlist.length} item(s) in MPV`, "success");
+    if (profileBound && content.stremioSettings.resume === "ask") showResumeDialog();
+    showNowPlayingWidget(playlist[0].title || content.name || "Unknown Video");
+  }
+  async function openStremioDirectLink(url, route) {
+    if (window.location.hash !== route) throw new Error("The selected Stremio episode changed. Reopen Settings.");
+    const content = parseCurrentURL();
+    if (!content?.episode) throw new Error("Select the episode in Stremio before linking a URL.");
+    const profile = readActiveStremioProfile();
+    if (!profile) throw new Error("Sign in to Stremio before linking a URL to an episode.");
+    Object.assign(content, readStremioPreferences());
+    const navigation = new AbortController();
+    const cancel = () => navigation.abort();
+    window.addEventListener("hashchange", cancel);
+    const isCurrent = () => !navigation.signal.aborted && window.location.hash === route && sameStremioProfile(profile, readActiveStremioProfile());
+    try {
+      const providers = settings.providers.filter((provider) => provider.enabled && provider.url);
+      await resolveRouteMetadata(content, providers, 0, isCurrent, navigation.signal);
+      if (!isCurrent()) throw new Error("The selected episode or Stremio profile changed.");
+      if (content.nameSource !== "metadata-by-id" || content.seriesId !== content.streamId && !content.mappingVerified) {
+        throw new Error("Could not verify the selected Stremio episode.");
+      }
+      const season = String(content.season).padStart(2, "0");
+      const episode = String(content.episode).padStart(2, "0");
+      const episodeTitle = content.episodeTitle ? ` - ${content.episodeTitle}` : "";
+      await openStremioPlaylist(
+        [
+          {
+            url,
+            title: `${content.name} S${season}E${episode}${episodeTitle}`,
+            streamId: content.streamId,
+            videoId: content.videoId,
+            season: content.season,
+            episode: content.episode
+          }
+        ],
+        content,
+        isCurrent,
+        true
+      );
+    } finally {
+      window.removeEventListener("hashchange", cancel);
     }
   }
   async function resolveRouteMetadata(content, providers, limit, isCurrent, signal) {
@@ -2086,9 +2188,22 @@
   }
 
   // stremio-mpv-bridge/userscript/src/config-modal.js
+  function optionPills(name, selected, options) {
+    return `<div class="mpv-option-pills">
+        ${options.map(
+      ([value, label]) => `<label class="mpv-pill-btn">
+                    <input type="radio" name="${name}" value="${value}" ${selected === value ? "checked" : ""}>
+                    ${label}
+                </label>`
+    ).join("")}
+    </div>`;
+  }
   function createConfigModal() {
     if (document.getElementById("stremio-mpv-modal")) return;
     const modal = document.createElement("div");
+    const directLinkRoute = window.location.hash;
+    const directLinkEpisode = parseCurrentURL();
+    const { stremioSettings: stremio } = readStremioPreferences();
     modal.id = "stremio-mpv-modal";
     const storedIconMode = GM_getValue("iconMode", "default");
     const selectedIconMode = ["default", "config-only", "compact", "disabled"].includes(storedIconMode) ? storedIconMode : "default";
@@ -2222,6 +2337,12 @@
             }
             .mpv-tab-panel { display: none; width: 100%; animation: tabFade 0.3s cubic-bezier(0.34, 1.56, 0.64, 1) forwards; }
             .mpv-tab-panel.mpv-active { display: block !important; }
+            .mpv-option-group { margin-inline: 0; padding: 0; border: 0; min-width: 0; }
+            .mpv-option-group legend { padding: 0; }
+            .mpv-option-pills { display: flex; flex-wrap: wrap; gap: 8px; }
+            .mpv-option-help { padding: 0; margin-bottom: 0; list-style: none; opacity: 1; color: #b8b8c2; }
+            .mpv-option-help li + li { margin-top: 4px; }
+            .mpv-option-help strong { font-weight: 600; color: #eee; }
             @keyframes tabFade {
                 from { opacity: 0; transform: translateY(8px); }
                 to { opacity: 1; transform: translateY(0); }
@@ -2234,6 +2355,12 @@
                 color: white; font-size: 14px; transition: all 0.2s ease;
             }
             .mpv-input:focus { outline: none; border-color: #8b5cf6; background: rgba(255, 255, 255, 0.08); box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.2); }
+            #stremio-mpv-modal select.mpv-input {
+                appearance: auto; color-scheme: dark; cursor: pointer;
+            }
+            #stremio-mpv-modal select.mpv-input option {
+                background-color: #232126; color: #eee;
+            }
             .mpv-help { font-size: 12px; opacity: 0.5; margin-top: 6px; line-height: 1.4; }
             .mpv-actions {
                 display: flex; justify-content: flex-end; gap: 12px; margin-top: 18px;
@@ -2254,11 +2381,17 @@
                 background: rgba(255, 255, 255, 0.03); padding: 12px; border-radius: 10px;
                 border: 1px solid rgba(255, 255, 255, 0.05);
             }
+            #stremio-mpv-modal .mpv-option-pills input {
+                position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; margin: 0; cursor: pointer;
+            }
             .mpv-checkbox {
                 width: 18px; height: 18px; min-width: 18px; min-height: 18px;
                 cursor: pointer; accent-color: #8b5cf6;
                 appearance: auto; -webkit-appearance: checkbox;
                 margin: 0; filter: invert(0.8) hue-rotate(180deg) brightness(0.7);
+            }
+            .mpv-direct-association {
+                margin-top: 8px; color: #ccc; font-size: 13px; cursor: pointer;
             }
             .mpv-drag-handle:hover { color: #fff !important; }
             .mpv-provider-item.dragging { opacity: 0.4; transform: scale(0.98); border-radius: 8px; background: rgba(139, 92, 246, 0.05); }
@@ -2277,6 +2410,7 @@
             }
             .mpv-toggle-track:focus-visible { box-shadow: 0 0 0 2px rgba(139, 92, 246, 0.5); }
             .mpv-toggle-track[data-enabled="true"] { background: #8b5cf6; }
+            .mpv-option-pills .mpv-pill-btn:has(input:focus-visible) { outline: 2px solid #a78bfa; outline-offset: 2px; }
             .mpv-toggle-thumb {
                 width: 16px; height: 16px;
                 background: white;
@@ -2353,7 +2487,9 @@
                 background: rgba(255, 255, 255, 0.1);
                 color: white;
             }
-            .mpv-pill-btn.active {
+            .mpv-option-pills .mpv-pill-btn { position: relative; display: inline-flex; align-items: center; min-height: 40px; }
+            .mpv-pill-btn.active,
+            .mpv-option-pills .mpv-pill-btn:has(input:checked) {
                 background: rgba(139, 92, 246, 0.8);
                 color: white;
                 border-color: #8b5cf6;
@@ -2383,6 +2519,20 @@
                 background: rgba(139, 92, 246, 0.4);
                 color: #fff;
             }
+            .mpv-library-heading { display: flex; align-items: center; margin-bottom: 8px; gap: 4px; }
+            .mpv-library-heading .mpv-label { margin: 0; }
+            #stremio-mpv-modal .mpv-library-help-trigger {
+                width: 20px; height: 20px; padding: 0; margin: 0 0 0 4px;
+                border: 0; line-height: 20px; cursor: pointer;
+            }
+            .mpv-library-help-trigger:focus-visible { outline: 2px solid #a78bfa; outline-offset: 2px; }
+            .mpv-library-details {
+                margin-top: 8px; padding: 12px; border-radius: 8px;
+                background: #232126; color: #eee; border: 1px solid rgba(139, 92, 246, 0.4);
+                font-size: 12px; line-height: 1.5;
+            }
+            #stremio-mpv-modal .mpv-library-details[hidden] { display: none; }
+            .mpv-library-details div + div { margin-top: 4px; }
         </style>
         <div class="mpv-modal-content">
             <div class="mpv-modal-header">
@@ -2465,25 +2615,28 @@
                         </div>
                     </div>
 
-                    <div class="mpv-form-group">
-                        <label for="mpv-playlist-history" class="mpv-label">Episodes to queue</label>
-                        <select id="mpv-playlist-history" class="mpv-input">
-                            <option value="sequential" ${settings.playlistHistoryMode === "sequential" ? "selected" : ""}>Next episodes in order</option>
-                            <option value="unwatched" ${settings.playlistHistoryMode === "unwatched" ? "selected" : ""}>Next unwatched episodes</option>
-                        </select>
-                        <div class="mpv-help" style="margin-top: 6px;">Applies to the playlist and Auto-Fetch the next time you open an episode in MPV.</div>
-                    </div>
+                    <fieldset class="mpv-form-group mpv-option-group" aria-describedby="mpv-auto-fetch-help">
+                        <legend class="mpv-label">Auto-Fetch Episodes</legend>
+                        ${optionPills("mpv-auto-fetch-mode", readAutoFetchMode(), [
+      ["off", "Off"],
+      ["sequential", "Next in order"],
+      ["unwatched", "Next unwatched"]
+    ])}
+                        <ul class="mpv-help mpv-option-help" id="mpv-auto-fetch-help">
+                            <li><strong>Next in order</strong> includes episodes you’ve already watched.</li>
+                            <li><strong>Next unwatched</strong> skips episodes marked as watched in your Stremio profile. If history is unavailable, episodes stay in order.</li>
+                        </ul>
+                    </fieldset>
 
-                    <div class="mpv-form-group">
-                        <label class="mpv-label">Auto-Fetch Episodes</label>
-                        <div class="mpv-checkbox-group" style="justify-content: space-between;">
-                            <span style="font-size: 13px; color: #ccc;">Automatically request the next episodes near playlist end</span>
-                            <div class="mpv-toggle-track mpv-auto-fetch-toggle" data-enabled="${settings.autoFetch ? "true" : "false"}" role="switch" aria-checked="${settings.autoFetch ? "true" : "false"}" tabindex="0" title="${settings.autoFetch ? "Enabled" : "Disabled"}">
-                                <div class="mpv-toggle-thumb"></div>
-                            </div>
-                        </div>
-                        <div class="mpv-help" style="margin-top: 6px;">Bridge setting controls Stremio bridge auto-fetch requests; .env AUTO_FETCH=false still disables RPC-side triggering globally.</div>
-                    </div>
+                    <fieldset class="mpv-form-group mpv-option-group" aria-describedby="mpv-resume-help">
+                        <legend class="mpv-label">Resume from Stremio</legend>
+                        ${optionPills("mpv-stremio-resume", stremio.resume, [
+      ["always", "Always"],
+      ["ask", "Ask in RPC console"],
+      ["never", "Never"]
+    ])}
+                        <div class="mpv-help" id="mpv-resume-help">Ask gives you 30 seconds to choose in the terminal running MPV-RPC. Resume requires <code>STREMIO_SYNC=true</code> in the RPC <code>.env</code>.</div>
+                    </fieldset>
 
                     <div class="mpv-form-group">
                         <label class="mpv-label">Preferred Release Group</label>
@@ -2518,6 +2671,23 @@
 
                 <div class="mpv-tab-panel" data-tab-panel="advanced" role="tabpanel">
                     <div class="mpv-form-group">
+                        <div class="mpv-library-heading">
+                            <label class="mpv-label" for="mpv-stremio-library">Library Management</label>
+                            <button type="button" class="mpv-tooltip-help mpv-library-help-trigger" aria-label="About Library Management" aria-expanded="false" aria-controls="mpv-library-details">?</button>
+                        </div>
+                        <select id="mpv-stremio-library" class="mpv-input" aria-describedby="mpv-library-help">
+                            <option value="off" ${stremio.libraryCreation === "off" ? "selected" : ""}>Do not create</option>
+                            <option value="continue-watching" ${stremio.libraryCreation === "continue-watching" ? "selected" : ""}>Create in Continue Watching</option>
+                            <option value="add-to-library" ${stremio.libraryCreation === "add-to-library" ? "selected" : ""}>Add to library</option>
+                        </select>
+                        <div class="mpv-help" id="mpv-library-help">For verified IMDb titles missing from your library when Stremio sync is enabled.</div>
+                        <div class="mpv-library-details" id="mpv-library-details" hidden>
+                            <div><strong>Do not create</strong> only updates existing entries.</div>
+                            <div><strong>Create in Continue Watching</strong> saves progress without adding the title to your library.</div>
+                            <div><strong>Add to library</strong> also saves the title to your library.</div>
+                        </div>
+                    </div>
+                    <div class="mpv-form-group">
                         <label class="mpv-label">Debug Mode</label>
                         <div class="mpv-checkbox-group" style="justify-content: space-between;">
                             <span style="font-size: 13px; color: #ccc;">Log detailed info to browser console</span>
@@ -2545,7 +2715,11 @@
                             <input type="text" id="mpv-direct-link" class="mpv-input" placeholder="Paste stream URL here..." style="flex: 1;">
                             <button class="mpv-btn mpv-btn-save" id="mpv-open-link" style="padding: 10px 16px; white-space: nowrap;">▶ Open</button>
                         </div>
-                        <div class="mpv-help" style="margin-top: 4px;">Open any URL directly in MPV</div>
+                        ${directLinkEpisode?.episode ? `<label class="mpv-checkbox-group mpv-direct-association">
+                                <input type="checkbox" class="mpv-checkbox" id="mpv-direct-link-episode">
+                                <span>This link is the selected Stremio episode (S${directLinkEpisode.season}E${directLinkEpisode.episode})</span>
+                            </label>
+                            <div class="mpv-help">Use this episode for Stremio sync, resume and Auto-Fetch.</div>` : '<div class="mpv-help">Select an episode in Stremio to link a direct URL to it.</div>'}
                     </div>
 
                     <div class="mpv-form-group" style="margin-top: 30px; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 20px;">
@@ -2695,6 +2869,13 @@
     const tabPanels = modal.querySelectorAll(".mpv-tab-panel");
     const providerDropdown = modal.querySelector("#mpv-provider-dropdown");
     const dropdownOverlay = modal.querySelector("#mpv-dropdown-overlay");
+    const libraryHelpTrigger = modal.querySelector(".mpv-library-help-trigger");
+    const libraryDetails = modal.querySelector("#mpv-library-details");
+    const setLibraryHelpOpen = (open) => {
+      libraryDetails.hidden = !open;
+      libraryHelpTrigger.setAttribute("aria-expanded", String(open));
+    };
+    libraryHelpTrigger.addEventListener("click", () => setLibraryHelpOpen(libraryDetails.hidden));
     const switchTab = (tabName) => {
       tabButtons.forEach((button) => {
         const isActive = button.dataset.tab === tabName;
@@ -2704,6 +2885,8 @@
       tabPanels.forEach((panel) => {
         panel.classList.toggle("mpv-active", panel.dataset.tabPanel === tabName);
       });
+      modal.querySelector(".mpv-modal-body").scrollTop = 0;
+      setLibraryHelpOpen(false);
       providerDropdown?.classList.remove("show");
       dropdownOverlay?.classList.remove("show");
       const groupDropdown = modal.querySelector("#mpv-release-groups-dropdown");
@@ -2804,6 +2987,11 @@
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
+        if (!libraryDetails.hidden) {
+          setLibraryHelpOpen(false);
+          libraryHelpTrigger.focus();
+          return;
+        }
         attemptClose();
       }
     };
@@ -2842,6 +3030,7 @@
           GM_setValue("providers", DEFAULT_ACTIVE);
           GM_setValue("playlistMode", "batch");
           GM_setValue("playlistHistoryMode", "sequential");
+          GM_setValue("stremioSettings", {});
           GM_setValue("extraEpisodes", 2);
           GM_setValue("mpvShortcut", "v");
           GM_setValue("preferredGroup", "");
@@ -2853,9 +3042,7 @@
           GM_setValue("iconMode", "default");
           updateButtonInfo();
           settings.providers = [...DEFAULT_ACTIVE];
-          settings.autoFetch = true;
           settings.playlistMode = "batch";
-          settings.playlistHistoryMode = "sequential";
           settings.extraEpisodes = 2;
           settings.mpvShortcut = "v";
           settings.preferredGroup = "";
@@ -2880,6 +3067,9 @@
       const linkInput = modal.querySelector("#mpv-direct-link");
       const url = linkInput?.value?.trim();
       const directLinkGroup = linkInput?.closest(".mpv-form-group");
+      const openBtn = modal.querySelector("#mpv-open-link");
+      const episodeLink = modal.querySelector("#mpv-direct-link-episode");
+      if (openBtn.disabled) return;
       const existingForceBtn = directLinkGroup?.querySelector(".mpv-force-open-btn");
       if (existingForceBtn) existingForceBtn.remove();
       if (!url) {
@@ -2908,35 +3098,37 @@
       } catch {
         title = "Direct Link";
       }
+      openBtn.textContent = "⏳";
+      openBtn.disabled = true;
       try {
         if (!await checkServer()) {
           showToast("Server offline! Run: npm run bridge", "error");
           return;
         }
-        const openBtn = modal.querySelector("#mpv-open-link");
-        openBtn.textContent = "⏳";
-        openBtn.disabled = true;
-        await new Promise((resolve, reject) => {
-          GM_xmlhttpRequest({
-            method: "POST",
-            url: `${CONFIG.SERVER_URL}/play`,
-            headers: { "Content-Type": "application/json" },
-            data: JSON.stringify({
-              playlist: [{ url, title }],
-              contentTitle: title,
-              args: settings.mpvArgsStr
-            }),
-            onload: (r) => r.status === 200 ? resolve() : reject(new Error("Server error")),
-            onerror: () => reject(new Error("Connection failed"))
+        if (episodeLink?.checked) {
+          await openStremioDirectLink(url, directLinkRoute);
+          episodeLink.checked = false;
+        } else {
+          await new Promise((resolve, reject) => {
+            GM_xmlhttpRequest({
+              method: "POST",
+              url: `${CONFIG.SERVER_URL}/play`,
+              headers: { "Content-Type": "application/json" },
+              data: JSON.stringify({
+                playlist: [{ url, title }],
+                contentTitle: title,
+                args: settings.mpvArgsStr
+              }),
+              onload: (r) => r.status === 200 ? resolve() : reject(new Error("Server error")),
+              onerror: () => reject(new Error("Connection failed"))
+            });
           });
-        });
-        showToast("Opening in MPV...", "success");
+          showToast("Opening in MPV...", "success");
+        }
         linkInput.value = "";
-        openBtn.textContent = "▶ Open";
-        openBtn.disabled = false;
       } catch (err) {
         showToast(`Failed: ${err.message}`, "error");
-        const openBtn = modal.querySelector("#mpv-open-link");
+      } finally {
         openBtn.textContent = "▶ Open";
         openBtn.disabled = false;
       }
@@ -3003,22 +3195,6 @@
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
           debugToggle.click();
-        }
-      });
-    }
-    const autoFetchToggle = modal.querySelector(".mpv-auto-fetch-toggle");
-    if (autoFetchToggle) {
-      autoFetchToggle.addEventListener("click", () => {
-        const isEnabled = autoFetchToggle.dataset.enabled === "true";
-        const newEnabled = !isEnabled;
-        autoFetchToggle.dataset.enabled = newEnabled ? "true" : "false";
-        autoFetchToggle.setAttribute("aria-checked", newEnabled ? "true" : "false");
-        autoFetchToggle.title = newEnabled ? "Enabled" : "Disabled";
-      });
-      autoFetchToggle.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          autoFetchToggle.click();
         }
       });
     }
@@ -3282,8 +3458,17 @@
     GM_setValue("extraEpisodes", settings.extraEpisodes);
     settings.playlistMode = selectedMode ? selectedMode.value : "batch";
     GM_setValue("playlistMode", settings.playlistMode);
-    settings.playlistHistoryMode = modal.querySelector("#mpv-playlist-history")?.value === "unwatched" ? "unwatched" : "sequential";
-    GM_setValue("playlistHistoryMode", settings.playlistHistoryMode);
+    const autoFetchMode = modal.querySelector('input[name="mpv-auto-fetch-mode"]:checked')?.value;
+    const autoFetchEnabled = autoFetchMode !== "off";
+    GM_setValue("autofetch", autoFetchEnabled);
+    GM_setValue("playlistHistoryMode", autoFetchMode === "unwatched" ? "unwatched" : "sequential");
+    GM_setValue(
+      "stremioSettings",
+      (0, import_stremio_protocol3.sanitizeStremioSettings)({
+        resume: modal.querySelector('input[name="mpv-stremio-resume"]:checked')?.value,
+        libraryCreation: modal.querySelector("#mpv-stremio-library")?.value
+      })
+    );
     settings.mpvShortcut = (shortcutInput.value || "v").toLowerCase();
     GM_setValue("mpvShortcut", settings.mpvShortcut);
     settings.preferredGroup = preferredGroupInput ? preferredGroupInput.value.trim() : "";
@@ -3295,9 +3480,6 @@
     const debugToggle = modal.querySelector(".mpv-debug-toggle");
     const debugEnabled = debugToggle ? debugToggle.dataset.enabled === "true" : GM_getValue("debug", false);
     GM_setValue("debug", debugEnabled);
-    const autoFetchToggle = modal.querySelector(".mpv-auto-fetch-toggle");
-    settings.autoFetch = autoFetchToggle ? autoFetchToggle.dataset.enabled === "true" : GM_getValue("autofetch", GM_getValue("autoFetchEnabled", true));
-    GM_setValue("autofetch", settings.autoFetch);
     GM_setValue("configVersion", CURRENT_CONFIG_VERSION);
     const iconModeSelect = modal.querySelector("#mpv-icon-mode");
     const validIconModes = ["default", "config-only", "compact", "disabled"];
@@ -3309,7 +3491,7 @@
     try {
       const bridgeConfig = {
         configVersion: CURRENT_CONFIG_VERSION,
-        autoFetch: { enabled: settings.autoFetch },
+        autoFetch: { enabled: autoFetchEnabled },
         extraEpisodes: settings.extraEpisodes,
         providers: settings.providers,
         playlistMode: settings.playlistMode,
@@ -3334,9 +3516,103 @@
     }
   }
 
+  // stremio-mpv-bridge/userscript/src/stream-menu.js
+  var STREAM_LINK = 'a[href*="#/player/"]';
+  var STREAM_MENU = '[class*="portal-menu-"] > [class*="menu-"], [class*="context-menu-content"]';
+  var MENU_OPTION = ':scope > [class*="menu-option-"], :scope > [class*="context-menu-option-container"]';
+  var MAX_STREAM_BYTES = 256 * 1024;
+  async function readStremioMenuStream(href, origin, episode) {
+    try {
+      const link = new URL(href, origin);
+      if (link.origin !== origin) return null;
+      const match = /^#\/player\/([^/]+)\/[^/]*\/[^/]*\/series\/([^/]+)\/([^/]+)\/?$/.exec(link.hash);
+      if (!match || decodeURIComponent(match[2]) !== episode?.seriesId || decodeURIComponent(match[3]) !== episode.videoId)
+        return null;
+      const encoded = decodeURIComponent(match[1]);
+      if (encoded.length > MAX_STREAM_BYTES) return null;
+      let length = 0;
+      const limit = new TransformStream({
+        transform(chunk, controller) {
+          length += chunk.byteLength;
+          if (length > MAX_STREAM_BYTES) controller.error(new Error("Invalid Stremio stream length"));
+          else controller.enqueue(chunk);
+        }
+      });
+      const bytes = Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0));
+      const body = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate")).pipeThrough(limit);
+      const stream = await new Response(body).json();
+      if (typeof stream?.url !== "string" || stream.behaviorHints?.proxyHeaders || /[\r\n]/.test(stream.url))
+        return null;
+      const source = new URL(stream.url);
+      return source.protocol === "https:" || source.protocol === "http:" ? stream.url : null;
+    } catch {
+      return null;
+    }
+  }
+  function installStreamContextMenu() {
+    let selected = null;
+    const handled = /* @__PURE__ */ new WeakSet();
+    const rememberStream = ({ target, type }) => {
+      if (!(target instanceof Element) || target.closest(STREAM_MENU)) return;
+      const anchor = target.closest(STREAM_LINK);
+      if (!anchor && type === "contextmenu") return;
+      const route = window.location.hash;
+      if (selected && selected.anchor === anchor && selected.route === route) return;
+      selected = anchor ? { anchor, route } : null;
+    };
+    async function addAction(menu) {
+      const selection = selected;
+      if (!selection || selection.route !== window.location.hash || handled.has(menu)) return;
+      const play = menu.querySelector(MENU_OPTION);
+      const nativeLabel = play?.lastElementChild;
+      if (!nativeLabel?.textContent.trim()) return;
+      handled.add(menu);
+      const url = await readStremioMenuStream(selection.anchor.href, window.location.origin, parseCurrentURL());
+      if (!url || !menu.isConnected || selected !== selection || selection.route !== window.location.hash) return;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = play.className;
+      button.title = "Play in MPV";
+      button.style.cssText = "appearance:none;border:0;color:inherit;font:inherit;text-align:left;";
+      const icon = play.querySelector("svg")?.cloneNode(true);
+      if (icon) {
+        icon.setAttribute("aria-hidden", "true");
+        button.append(icon);
+      }
+      const label = nativeLabel.cloneNode(false);
+      label.textContent = "Play in MPV";
+      button.append(label);
+      button.addEventListener("click", async (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        button.disabled = true;
+        try {
+          await openStremioDirectLink(url, selection.route);
+        } catch (error) {
+          showToast(error.message, "error");
+        } finally {
+          button.disabled = false;
+        }
+      });
+      play.after(button);
+    }
+    document.addEventListener("pointerdown", rememberStream, true);
+    document.addEventListener("contextmenu", rememberStream, true);
+    new MutationObserver((mutations) => {
+      for (const { addedNodes } of mutations) {
+        for (const node of addedNodes) {
+          if (!(node instanceof Element)) continue;
+          if (node.matches(STREAM_MENU)) void addAction(node);
+          for (const menu of node.querySelectorAll(STREAM_MENU)) void addAction(menu);
+        }
+      }
+    }).observe(document.body, { childList: true, subtree: true });
+  }
+
   // stremio-mpv-bridge/userscript/src/main.js
   async function init() {
     const version = GM_info.script.version;
+    installStreamContextMenu();
     const activeProviders = settings.providers.filter((p) => p.enabled && p.url);
     let providerSummary = "None";
     if (activeProviders.length > 0) {

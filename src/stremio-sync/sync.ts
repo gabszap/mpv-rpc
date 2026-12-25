@@ -26,8 +26,11 @@ import {
 } from "./identity";
 import { createInitialLibraryItem, isLibraryCreationTarget } from "./library-creation";
 import { fetchCinemetaLibraryPreview, fetchVideoIds } from "./meta";
+import { getStremioPlaybackSettings } from "./settings";
 
 const SYNC_LOG_PATH = path.join(process.cwd(), ".anime_cache", "stremio_sync_log.txt");
+const RESUME_LIBRARY_TIMEOUT_MS = 3_000;
+const RESUME_CATALOG_TIMEOUT_MS = 5_000;
 
 export function appendSyncLog(entry: Record<string, unknown>): void {
     if (!config.debug) {
@@ -74,6 +77,7 @@ const lastProgressSyncByLibraryItem = new Map<string, number>();
 const lastSyncedProgressByPlaybackIdentity = new Map<string, string>();
 const lastProgressIntervalSkipByPlaybackIdentity = new Map<string, string>();
 const watchedMarkByLibraryVideoId = new Set<string>();
+const loggedWatchedErrors = new Set<string>();
 const dryRunContinueWatchingMilestonesByIdentity = new Map<string, Set<number>>();
 const dryRunCreationTargets = new Set<string>();
 const confirmedMtimeByItem = new Map<string, string | undefined>();
@@ -207,11 +211,17 @@ function cloneLibraryItemWithWatchedMark(
             },
         };
     } catch (error) {
+        const reason = error instanceof Error ? error.message : "unknown";
         appendSyncLog({
             step: "watched-error",
-            reason: error instanceof Error ? error.message : "unknown",
+            reason,
             timestamp: nowTimestamp(),
         });
+        const errorKey = JSON.stringify([profileItemKey(context), context.sessionId, videoId, reason]);
+        if (!loggedWatchedErrors.has(errorKey)) {
+            loggedWatchedErrors.add(errorKey);
+            console.warn(`[Stremio] Could not mark ${videoId} as watched for ${context.libraryItemId}: ${reason}`);
+        }
         return { changed: false, item };
     }
 }
@@ -427,7 +437,7 @@ async function tryMarkWatchedWithoutProgressWrite(
     if (!libraryItem || libraryItem._id !== authoritativeContext.libraryItemId) {
         return null;
     }
-    const policy = config.stremio.libraryCreation;
+    const { libraryCreation: policy } = getStremioPlaybackSettings(authoritativeContext);
     if ((history || (policy && policy !== "off")) && isManuallyRemoved(libraryItem)) return null;
     if (history) {
         if (!isHistoryReadCurrent(options, authKey, authoritativeContext)) return null;
@@ -565,7 +575,7 @@ function isLibraryCreationCurrent(
 ): boolean {
     return (
         !config.syncDryRun &&
-        config.stremio.libraryCreation === policy &&
+        getStremioPlaybackSettings(context).libraryCreation === policy &&
         options.isPlaybackUnchanged?.() !== false &&
         getStremioAuth()?.sessionId === context.sessionId &&
         isWriteCurrent(options, authKey, context)
@@ -696,24 +706,27 @@ function isStremioResumeDurationCompatible(remoteSeconds: number, localSeconds: 
 
 export async function readStremioResumePosition(
     snapshot: StremioPlaybackSnapshot,
-    signal = AbortSignal.timeout(3_000),
+    signal: AbortSignal = new AbortController().signal,
 ): Promise<StremioResumePoint | null> {
     if (config.syncDryRun || signal.aborted || !isStremioResumeCurrent(snapshot)) return null;
     const identity = getCanonicalStremioIdentity(snapshot.context, snapshot.data);
     const auth = getStremioAuth();
     if (!auth || !identity?.videoId || !identity.context.type || auth.authKey !== snapshot.authKey) return null;
     const { context, videoId } = identity;
-    if (!(await verifyCredential(auth, signal)) || signal.aborted || !isStremioResumeCurrent(snapshot)) return null;
+    const librarySignal = AbortSignal.any([signal, AbortSignal.timeout(RESUME_LIBRARY_TIMEOUT_MS)]);
+    if (!(await verifyCredential(auth, librarySignal)) || librarySignal.aborted || !isStremioResumeCurrent(snapshot))
+        return null;
 
-    const item = await getLibraryItem(context.libraryItemId, auth.authKey, signal);
-    if (signal.aborted || !isStremioResumeCurrent(snapshot)) return null;
+    const item = await getLibraryItem(context.libraryItemId, auth.authKey, librarySignal);
+    if (librarySignal.aborted || !isStremioResumeCurrent(snapshot)) return null;
+    const catalogSignal = AbortSignal.any([signal, AbortSignal.timeout(RESUME_CATALOG_TIMEOUT_MS)]);
     let historyVideoIds: string[] | null = null;
     if (config.stremio.history) {
         const history = getSessionHistory(context);
         if (!history.hasObservedVideo(videoId)) {
             historyVideoIds = context.catalogVideoIds ?? null;
             if (!historyVideoIds && item?.state?.watched && context.type === "series") {
-                historyVideoIds = await readWatchedVideoIds(context, signal);
+                historyVideoIds = await readWatchedVideoIds(context, catalogSignal);
             }
             if (signal.aborted || !isStremioResumeCurrent(snapshot)) return null;
             if (config.stremio.history) observeLibraryHistory(history, context, item, videoId, historyVideoIds);
@@ -730,9 +743,19 @@ export async function readStremioResumePosition(
     if (timeOffset / 1000 >= snapshot.data.duration) return null;
 
     if (context.type === "series" && typeof watched === "string" && watched) {
-        const videoIds = historyVideoIds ?? (await readWatchedVideoIds(context, signal));
+        const videoIds = historyVideoIds ?? (await readWatchedVideoIds(context, catalogSignal));
+        if (signal.aborted || !isStremioResumeCurrent(snapshot)) return null;
         const index = videoIds?.indexOf(videoId) ?? -1;
-        if (!videoIds || index < 0 || signal.aborted || !isStremioResumeCurrent(snapshot)) return null;
+        if (!videoIds || index < 0 || catalogSignal.aborted) {
+            appendSyncLog({
+                step: "resume",
+                result: "skipped",
+                reason: catalogSignal.aborted ? "catalog-timeout" : "catalog-unavailable",
+                diagnosticId: context.diagnosticId,
+                videoId,
+            });
+            return null;
+        }
         try {
             if (alignWatched(watched, videoIds)[index]) return null;
         } catch {
@@ -755,7 +778,7 @@ function isManuallyRemoved(item: LibraryItem): boolean {
 }
 
 function logDryRunLibraryCreation(data: MpvData, identity: CanonicalStremioIdentity | null): void {
-    const mode = config.stremio.libraryCreation;
+    const { libraryCreation: mode } = getStremioPlaybackSettings(identity?.context);
     if (
         !mode ||
         mode === "off" ||
@@ -994,7 +1017,7 @@ export async function trySyncStremio(data: MpvData, options: SyncOptions = {}): 
             found: libraryItem !== null,
             libraryItemId: authoritativeContext.libraryItemId,
         });
-        const policy = config.stremio.libraryCreation;
+        const { libraryCreation: policy } = getStremioPlaybackSettings(authoritativeContext);
         let createdWith: Exclude<StremioLibraryCreation, "off"> | undefined;
         if (history) {
             if (!isHistoryReadCurrent(options, authKey, authoritativeContext)) {
@@ -1166,6 +1189,7 @@ export function resetStremioSyncStateForTests(): void {
     lastSyncedProgressByPlaybackIdentity.clear();
     lastProgressIntervalSkipByPlaybackIdentity.clear();
     watchedMarkByLibraryVideoId.clear();
+    loggedWatchedErrors.clear();
     dryRunContinueWatchingMilestonesByIdentity.clear();
     dryRunCreationTargets.clear();
     confirmedMtimeByItem.clear();

@@ -125,3 +125,20 @@ it.each(["seek", "start-file", "end-file"])("discards a resume after the player 
     await expect(seekStremioResumePosition(data, 864, () => true)).resolves.toBe(false);
     expect(state.seeks).toEqual([]);
 });
+
+it("keeps fileRevision intact on seek events but increments it on file transitions", async () => {
+    const data = await snapshot({ pid: 101, "time-pos": 2, "percent-pos": 0.2, seeking: false });
+    expect(data).not.toBeNull();
+    if (!data || data.mpvFileRevision === undefined || data.mpvPlaybackRevision === undefined) {
+        throw new Error("Expected mpvFileRevision and mpvPlaybackRevision on snapshot");
+    }
+    const { isMpvFileRevisionCurrent, isMpvPlaybackRevisionCurrent } = await import("../src/integrations/mpv");
+    expect(isMpvFileRevisionCurrent(data.mpvFileRevision)).toBe(true);
+
+    state.events?.emit("data", Buffer.from(`${JSON.stringify({ event: "seek" })}\n`));
+    expect(isMpvPlaybackRevisionCurrent(data.mpvPlaybackRevision)).toBe(false);
+    expect(isMpvFileRevisionCurrent(data.mpvFileRevision)).toBe(true);
+
+    state.events?.emit("data", Buffer.from(`${JSON.stringify({ event: "start-file" })}\n`));
+    expect(isMpvFileRevisionCurrent(data.mpvFileRevision)).toBe(false);
+});

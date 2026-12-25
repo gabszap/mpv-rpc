@@ -1,5 +1,15 @@
 const STREMIO_PLAYBACK_PROTOCOL = 1;
 
+function sanitizeStremioSettings(value) {
+    const { resume, libraryCreation } = value ?? {};
+    return {
+        ...(resume === "never" || resume === "ask" || resume === "always" ? { resume } : {}),
+        ...(libraryCreation === "off" || libraryCreation === "continue-watching" || libraryCreation === "add-to-library"
+            ? { libraryCreation }
+            : {}),
+    };
+}
+
 function diagnosticVersion(value) {
     return typeof value === "string" && value.length <= 40 && /^\d+\.\d+\.\d+(?:[-+][a-z0-9.-]+)?$/i.test(value)
         ? value
@@ -38,4 +48,5 @@ module.exports = {
     diagnosticMetadata,
     diagnosticSessionId,
     diagnosticVersion,
+    sanitizeStremioSettings,
 };

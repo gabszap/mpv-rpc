@@ -19,6 +19,7 @@ import { flushSimklPlayback, reloadSimklPlayback, stopSimklPlayback, updateSimkl
 import {
     chooseStremioResume,
     flushStremioPlayback,
+    getPendingStremioResumeOfferId,
     prepareStremioResume,
     type StremioResumeChoice,
     stopStremioPlayback,
@@ -379,7 +380,7 @@ async function start(): Promise<void> {
     console.log("");
 
     // Initialize console REPL for manual title override
-    consoleRepl = new ConsoleRepl();
+    consoleRepl = new ConsoleRepl(getPendingStremioResumeOfferId);
     consoleRepl.on("overrideSet", () => {
         // Trigger immediate presence update when override is set
         update();

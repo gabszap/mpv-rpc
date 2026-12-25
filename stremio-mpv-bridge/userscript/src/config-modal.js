@@ -1,24 +1,49 @@
 // Configuration modal UI and saving its values.
 
+import { sanitizeStremioSettings } from "../../shared/stremio-protocol.js";
 import { bridgeState, checkServer, clearLegacyPlaybackContext, postBridgeConfig } from "./bridge-api.js";
 import { showConfirmModal } from "./confirm-modal.js";
 import { CONFIG } from "./constants.js";
 import { updateButtonInfo } from "./floating-ui.js";
 import { log } from "./logging.js";
+import { openStremioDirectLink } from "./playback.js";
 import {
     AVAILABLE_PROVIDERS,
     getProviderDefaults,
     updateProviderLabels,
     updateSingleProviderLabel,
 } from "./providers.js";
-import { CURRENT_CONFIG_VERSION, DEFAULT_ACTIVE, settings } from "./settings.js";
+import {
+    CURRENT_CONFIG_VERSION,
+    DEFAULT_ACTIVE,
+    readAutoFetchMode,
+    readStremioPreferences,
+    settings,
+} from "./settings.js";
 import { showToast } from "./toasts.js";
+import { parseCurrentURL } from "./url-parser.js";
+
+function optionPills(name, selected, options) {
+    return `<div class="mpv-option-pills">
+        ${options
+            .map(
+                ([value, label]) => `<label class="mpv-pill-btn">
+                    <input type="radio" name="${name}" value="${value}" ${selected === value ? "checked" : ""}>
+                    ${label}
+                </label>`,
+            )
+            .join("")}
+    </div>`;
+}
 
 // ==================== CONFIGURATION UI ====================
 export function createConfigModal() {
     if (document.getElementById("stremio-mpv-modal")) return;
 
     const modal = document.createElement("div");
+    const directLinkRoute = window.location.hash;
+    const directLinkEpisode = parseCurrentURL();
+    const { stremioSettings: stremio } = readStremioPreferences();
     modal.id = "stremio-mpv-modal";
     const storedIconMode = GM_getValue("iconMode", "default");
     const selectedIconMode = ["default", "config-only", "compact", "disabled"].includes(storedIconMode)
@@ -162,6 +187,12 @@ export function createConfigModal() {
             }
             .mpv-tab-panel { display: none; width: 100%; animation: tabFade 0.3s cubic-bezier(0.34, 1.56, 0.64, 1) forwards; }
             .mpv-tab-panel.mpv-active { display: block !important; }
+            .mpv-option-group { margin-inline: 0; padding: 0; border: 0; min-width: 0; }
+            .mpv-option-group legend { padding: 0; }
+            .mpv-option-pills { display: flex; flex-wrap: wrap; gap: 8px; }
+            .mpv-option-help { padding: 0; margin-bottom: 0; list-style: none; opacity: 1; color: #b8b8c2; }
+            .mpv-option-help li + li { margin-top: 4px; }
+            .mpv-option-help strong { font-weight: 600; color: #eee; }
             @keyframes tabFade {
                 from { opacity: 0; transform: translateY(8px); }
                 to { opacity: 1; transform: translateY(0); }
@@ -174,6 +205,12 @@ export function createConfigModal() {
                 color: white; font-size: 14px; transition: all 0.2s ease;
             }
             .mpv-input:focus { outline: none; border-color: #8b5cf6; background: rgba(255, 255, 255, 0.08); box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.2); }
+            #stremio-mpv-modal select.mpv-input {
+                appearance: auto; color-scheme: dark; cursor: pointer;
+            }
+            #stremio-mpv-modal select.mpv-input option {
+                background-color: #232126; color: #eee;
+            }
             .mpv-help { font-size: 12px; opacity: 0.5; margin-top: 6px; line-height: 1.4; }
             .mpv-actions {
                 display: flex; justify-content: flex-end; gap: 12px; margin-top: 18px;
@@ -194,11 +231,17 @@ export function createConfigModal() {
                 background: rgba(255, 255, 255, 0.03); padding: 12px; border-radius: 10px;
                 border: 1px solid rgba(255, 255, 255, 0.05);
             }
+            #stremio-mpv-modal .mpv-option-pills input {
+                position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; margin: 0; cursor: pointer;
+            }
             .mpv-checkbox {
                 width: 18px; height: 18px; min-width: 18px; min-height: 18px;
                 cursor: pointer; accent-color: #8b5cf6;
                 appearance: auto; -webkit-appearance: checkbox;
                 margin: 0; filter: invert(0.8) hue-rotate(180deg) brightness(0.7);
+            }
+            .mpv-direct-association {
+                margin-top: 8px; color: #ccc; font-size: 13px; cursor: pointer;
             }
             .mpv-drag-handle:hover { color: #fff !important; }
             .mpv-provider-item.dragging { opacity: 0.4; transform: scale(0.98); border-radius: 8px; background: rgba(139, 92, 246, 0.05); }
@@ -217,6 +260,7 @@ export function createConfigModal() {
             }
             .mpv-toggle-track:focus-visible { box-shadow: 0 0 0 2px rgba(139, 92, 246, 0.5); }
             .mpv-toggle-track[data-enabled="true"] { background: #8b5cf6; }
+            .mpv-option-pills .mpv-pill-btn:has(input:focus-visible) { outline: 2px solid #a78bfa; outline-offset: 2px; }
             .mpv-toggle-thumb {
                 width: 16px; height: 16px;
                 background: white;
@@ -293,7 +337,9 @@ export function createConfigModal() {
                 background: rgba(255, 255, 255, 0.1);
                 color: white;
             }
-            .mpv-pill-btn.active {
+            .mpv-option-pills .mpv-pill-btn { position: relative; display: inline-flex; align-items: center; min-height: 40px; }
+            .mpv-pill-btn.active,
+            .mpv-option-pills .mpv-pill-btn:has(input:checked) {
                 background: rgba(139, 92, 246, 0.8);
                 color: white;
                 border-color: #8b5cf6;
@@ -323,6 +369,20 @@ export function createConfigModal() {
                 background: rgba(139, 92, 246, 0.4);
                 color: #fff;
             }
+            .mpv-library-heading { display: flex; align-items: center; margin-bottom: 8px; gap: 4px; }
+            .mpv-library-heading .mpv-label { margin: 0; }
+            #stremio-mpv-modal .mpv-library-help-trigger {
+                width: 20px; height: 20px; padding: 0; margin: 0 0 0 4px;
+                border: 0; line-height: 20px; cursor: pointer;
+            }
+            .mpv-library-help-trigger:focus-visible { outline: 2px solid #a78bfa; outline-offset: 2px; }
+            .mpv-library-details {
+                margin-top: 8px; padding: 12px; border-radius: 8px;
+                background: #232126; color: #eee; border: 1px solid rgba(139, 92, 246, 0.4);
+                font-size: 12px; line-height: 1.5;
+            }
+            #stremio-mpv-modal .mpv-library-details[hidden] { display: none; }
+            .mpv-library-details div + div { margin-top: 4px; }
         </style>
         <div class="mpv-modal-content">
             <div class="mpv-modal-header">
@@ -407,25 +467,28 @@ export function createConfigModal() {
                         </div>
                     </div>
 
-                    <div class="mpv-form-group">
-                        <label for="mpv-playlist-history" class="mpv-label">Episodes to queue</label>
-                        <select id="mpv-playlist-history" class="mpv-input">
-                            <option value="sequential" ${settings.playlistHistoryMode === "sequential" ? "selected" : ""}>Next episodes in order</option>
-                            <option value="unwatched" ${settings.playlistHistoryMode === "unwatched" ? "selected" : ""}>Next unwatched episodes</option>
-                        </select>
-                        <div class="mpv-help" style="margin-top: 6px;">Applies to the playlist and Auto-Fetch the next time you open an episode in MPV.</div>
-                    </div>
+                    <fieldset class="mpv-form-group mpv-option-group" aria-describedby="mpv-auto-fetch-help">
+                        <legend class="mpv-label">Auto-Fetch Episodes</legend>
+                        ${optionPills("mpv-auto-fetch-mode", readAutoFetchMode(), [
+                            ["off", "Off"],
+                            ["sequential", "Next in order"],
+                            ["unwatched", "Next unwatched"],
+                        ])}
+                        <ul class="mpv-help mpv-option-help" id="mpv-auto-fetch-help">
+                            <li><strong>Next in order</strong> includes episodes you’ve already watched.</li>
+                            <li><strong>Next unwatched</strong> skips episodes marked as watched in your Stremio profile. If history is unavailable, episodes stay in order.</li>
+                        </ul>
+                    </fieldset>
 
-                    <div class="mpv-form-group">
-                        <label class="mpv-label">Auto-Fetch Episodes</label>
-                        <div class="mpv-checkbox-group" style="justify-content: space-between;">
-                            <span style="font-size: 13px; color: #ccc;">Automatically request the next episodes near playlist end</span>
-                            <div class="mpv-toggle-track mpv-auto-fetch-toggle" data-enabled="${settings.autoFetch ? "true" : "false"}" role="switch" aria-checked="${settings.autoFetch ? "true" : "false"}" tabindex="0" title="${settings.autoFetch ? "Enabled" : "Disabled"}">
-                                <div class="mpv-toggle-thumb"></div>
-                            </div>
-                        </div>
-                        <div class="mpv-help" style="margin-top: 6px;">Bridge setting controls Stremio bridge auto-fetch requests; .env AUTO_FETCH=false still disables RPC-side triggering globally.</div>
-                    </div>
+                    <fieldset class="mpv-form-group mpv-option-group" aria-describedby="mpv-resume-help">
+                        <legend class="mpv-label">Resume from Stremio</legend>
+                        ${optionPills("mpv-stremio-resume", stremio.resume, [
+                            ["always", "Always"],
+                            ["ask", "Ask in RPC console"],
+                            ["never", "Never"],
+                        ])}
+                        <div class="mpv-help" id="mpv-resume-help">Ask gives you 30 seconds to choose in the terminal running MPV-RPC. Resume requires <code>STREMIO_SYNC=true</code> in the RPC <code>.env</code>.</div>
+                    </fieldset>
 
                     <div class="mpv-form-group">
                         <label class="mpv-label">Preferred Release Group</label>
@@ -465,6 +528,23 @@ export function createConfigModal() {
 
                 <div class="mpv-tab-panel" data-tab-panel="advanced" role="tabpanel">
                     <div class="mpv-form-group">
+                        <div class="mpv-library-heading">
+                            <label class="mpv-label" for="mpv-stremio-library">Library Management</label>
+                            <button type="button" class="mpv-tooltip-help mpv-library-help-trigger" aria-label="About Library Management" aria-expanded="false" aria-controls="mpv-library-details">?</button>
+                        </div>
+                        <select id="mpv-stremio-library" class="mpv-input" aria-describedby="mpv-library-help">
+                            <option value="off" ${stremio.libraryCreation === "off" ? "selected" : ""}>Do not create</option>
+                            <option value="continue-watching" ${stremio.libraryCreation === "continue-watching" ? "selected" : ""}>Create in Continue Watching</option>
+                            <option value="add-to-library" ${stremio.libraryCreation === "add-to-library" ? "selected" : ""}>Add to library</option>
+                        </select>
+                        <div class="mpv-help" id="mpv-library-help">For verified IMDb titles missing from your library when Stremio sync is enabled.</div>
+                        <div class="mpv-library-details" id="mpv-library-details" hidden>
+                            <div><strong>Do not create</strong> only updates existing entries.</div>
+                            <div><strong>Create in Continue Watching</strong> saves progress without adding the title to your library.</div>
+                            <div><strong>Add to library</strong> also saves the title to your library.</div>
+                        </div>
+                    </div>
+                    <div class="mpv-form-group">
                         <label class="mpv-label">Debug Mode</label>
                         <div class="mpv-checkbox-group" style="justify-content: space-between;">
                             <span style="font-size: 13px; color: #ccc;">Log detailed info to browser console</span>
@@ -492,7 +572,15 @@ export function createConfigModal() {
                             <input type="text" id="mpv-direct-link" class="mpv-input" placeholder="Paste stream URL here..." style="flex: 1;">
                             <button class="mpv-btn mpv-btn-save" id="mpv-open-link" style="padding: 10px 16px; white-space: nowrap;">▶ Open</button>
                         </div>
-                        <div class="mpv-help" style="margin-top: 4px;">Open any URL directly in MPV</div>
+                        ${
+                            directLinkEpisode?.episode
+                                ? `<label class="mpv-checkbox-group mpv-direct-association">
+                                <input type="checkbox" class="mpv-checkbox" id="mpv-direct-link-episode">
+                                <span>This link is the selected Stremio episode (S${directLinkEpisode.season}E${directLinkEpisode.episode})</span>
+                            </label>
+                            <div class="mpv-help">Use this episode for Stremio sync, resume and Auto-Fetch.</div>`
+                                : '<div class="mpv-help">Select an episode in Stremio to link a direct URL to it.</div>'
+                        }
                     </div>
 
                     <div class="mpv-form-group" style="margin-top: 30px; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 20px;">
@@ -667,6 +755,13 @@ export function createConfigModal() {
     const tabPanels = modal.querySelectorAll(".mpv-tab-panel");
     const providerDropdown = modal.querySelector("#mpv-provider-dropdown");
     const dropdownOverlay = modal.querySelector("#mpv-dropdown-overlay");
+    const libraryHelpTrigger = modal.querySelector(".mpv-library-help-trigger");
+    const libraryDetails = modal.querySelector("#mpv-library-details");
+    const setLibraryHelpOpen = (open) => {
+        libraryDetails.hidden = !open;
+        libraryHelpTrigger.setAttribute("aria-expanded", String(open));
+    };
+    libraryHelpTrigger.addEventListener("click", () => setLibraryHelpOpen(libraryDetails.hidden));
 
     const switchTab = (tabName) => {
         tabButtons.forEach((button) => {
@@ -678,6 +773,8 @@ export function createConfigModal() {
         tabPanels.forEach((panel) => {
             panel.classList.toggle("mpv-active", panel.dataset.tabPanel === tabName);
         });
+        modal.querySelector(".mpv-modal-body").scrollTop = 0;
+        setLibraryHelpOpen(false);
 
         providerDropdown?.classList.remove("show");
         dropdownOverlay?.classList.remove("show");
@@ -797,6 +894,11 @@ export function createConfigModal() {
         if (e.key === "Escape") {
             e.preventDefault();
             e.stopPropagation();
+            if (!libraryDetails.hidden) {
+                setLibraryHelpOpen(false);
+                libraryHelpTrigger.focus();
+                return;
+            }
             attemptClose();
         }
     };
@@ -840,6 +942,7 @@ export function createConfigModal() {
                 GM_setValue("providers", DEFAULT_ACTIVE);
                 GM_setValue("playlistMode", "batch");
                 GM_setValue("playlistHistoryMode", "sequential");
+                GM_setValue("stremioSettings", {});
                 GM_setValue("extraEpisodes", 2);
                 GM_setValue("mpvShortcut", "v");
                 GM_setValue("preferredGroup", "");
@@ -853,9 +956,7 @@ export function createConfigModal() {
                 updateButtonInfo();
 
                 settings.providers = [...DEFAULT_ACTIVE];
-                settings.autoFetch = true;
                 settings.playlistMode = "batch";
-                settings.playlistHistoryMode = "sequential";
                 settings.extraEpisodes = 2;
                 settings.mpvShortcut = "v";
                 settings.preferredGroup = "";
@@ -885,6 +986,9 @@ export function createConfigModal() {
         const linkInput = modal.querySelector("#mpv-direct-link");
         const url = linkInput?.value?.trim();
         const directLinkGroup = linkInput?.closest(".mpv-form-group");
+        const openBtn = modal.querySelector("#mpv-open-link");
+        const episodeLink = modal.querySelector("#mpv-direct-link-episode");
+        if (openBtn.disabled) return;
 
         // Remove any existing "Open Anyway" button
         const existingForceBtn = directLinkGroup?.querySelector(".mpv-force-open-btn");
@@ -928,38 +1032,39 @@ export function createConfigModal() {
             title = "Direct Link";
         }
 
+        openBtn.textContent = "⏳";
+        openBtn.disabled = true;
         try {
             if (!(await checkServer())) {
                 showToast("Server offline! Run: npm run bridge", "error");
                 return;
             }
 
-            const openBtn = modal.querySelector("#mpv-open-link");
-            openBtn.textContent = "⏳";
-            openBtn.disabled = true;
-
-            await new Promise((resolve, reject) => {
-                GM_xmlhttpRequest({
-                    method: "POST",
-                    url: `${CONFIG.SERVER_URL}/play`,
-                    headers: { "Content-Type": "application/json" },
-                    data: JSON.stringify({
-                        playlist: [{ url, title }],
-                        contentTitle: title,
-                        args: settings.mpvArgsStr,
-                    }),
-                    onload: (r) => (r.status === 200 ? resolve() : reject(new Error("Server error"))),
-                    onerror: () => reject(new Error("Connection failed")),
+            if (episodeLink?.checked) {
+                await openStremioDirectLink(url, directLinkRoute);
+                episodeLink.checked = false;
+            } else {
+                await new Promise((resolve, reject) => {
+                    GM_xmlhttpRequest({
+                        method: "POST",
+                        url: `${CONFIG.SERVER_URL}/play`,
+                        headers: { "Content-Type": "application/json" },
+                        data: JSON.stringify({
+                            playlist: [{ url, title }],
+                            contentTitle: title,
+                            args: settings.mpvArgsStr,
+                        }),
+                        onload: (r) => (r.status === 200 ? resolve() : reject(new Error("Server error"))),
+                        onerror: () => reject(new Error("Connection failed")),
+                    });
                 });
-            });
+                showToast("Opening in MPV...", "success");
+            }
 
-            showToast("Opening in MPV...", "success");
             linkInput.value = "";
-            openBtn.textContent = "▶ Open";
-            openBtn.disabled = false;
         } catch (err) {
             showToast(`Failed: ${err.message}`, "error");
-            const openBtn = modal.querySelector("#mpv-open-link");
+        } finally {
             openBtn.textContent = "▶ Open";
             openBtn.disabled = false;
         }
@@ -1034,23 +1139,6 @@ export function createConfigModal() {
             if (e.key === "Enter" || e.key === " ") {
                 e.preventDefault();
                 debugToggle.click();
-            }
-        });
-    }
-
-    const autoFetchToggle = modal.querySelector(".mpv-auto-fetch-toggle");
-    if (autoFetchToggle) {
-        autoFetchToggle.addEventListener("click", () => {
-            const isEnabled = autoFetchToggle.dataset.enabled === "true";
-            const newEnabled = !isEnabled;
-            autoFetchToggle.dataset.enabled = newEnabled ? "true" : "false";
-            autoFetchToggle.setAttribute("aria-checked", newEnabled ? "true" : "false");
-            autoFetchToggle.title = newEnabled ? "Enabled" : "Disabled";
-        });
-        autoFetchToggle.addEventListener("keydown", (e) => {
-            if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                autoFetchToggle.click();
             }
         });
     }
@@ -1237,7 +1325,6 @@ export function createConfigModal() {
         });
     });
 
-    // Remove provider buttons (delegated)
     modal.addEventListener("click", (e) => {
         const removeBtn = e.target.closest(".mpv-remove-provider");
         if (removeBtn) {
@@ -1364,9 +1451,17 @@ function saveConfig() {
 
     settings.playlistMode = selectedMode ? selectedMode.value : "batch";
     GM_setValue("playlistMode", settings.playlistMode);
-    settings.playlistHistoryMode =
-        modal.querySelector("#mpv-playlist-history")?.value === "unwatched" ? "unwatched" : "sequential";
-    GM_setValue("playlistHistoryMode", settings.playlistHistoryMode);
+    const autoFetchMode = modal.querySelector('input[name="mpv-auto-fetch-mode"]:checked')?.value;
+    const autoFetchEnabled = autoFetchMode !== "off";
+    GM_setValue("autofetch", autoFetchEnabled);
+    GM_setValue("playlistHistoryMode", autoFetchMode === "unwatched" ? "unwatched" : "sequential");
+    GM_setValue(
+        "stremioSettings",
+        sanitizeStremioSettings({
+            resume: modal.querySelector('input[name="mpv-stremio-resume"]:checked')?.value,
+            libraryCreation: modal.querySelector("#mpv-stremio-library")?.value,
+        }),
+    );
 
     settings.mpvShortcut = (shortcutInput.value || "v").toLowerCase();
     GM_setValue("mpvShortcut", settings.mpvShortcut);
@@ -1383,12 +1478,6 @@ function saveConfig() {
     const debugToggle = modal.querySelector(".mpv-debug-toggle");
     const debugEnabled = debugToggle ? debugToggle.dataset.enabled === "true" : GM_getValue("debug", false);
     GM_setValue("debug", debugEnabled);
-
-    const autoFetchToggle = modal.querySelector(".mpv-auto-fetch-toggle");
-    settings.autoFetch = autoFetchToggle
-        ? autoFetchToggle.dataset.enabled === "true"
-        : GM_getValue("autofetch", GM_getValue("autoFetchEnabled", true));
-    GM_setValue("autofetch", settings.autoFetch);
 
     // Persist the v2 marker on the localStorage mirror so the next startup
     // skips migration. The on-disk file is also marked when the bridge
@@ -1413,7 +1502,7 @@ function saveConfig() {
     try {
         const bridgeConfig = {
             configVersion: CURRENT_CONFIG_VERSION,
-            autoFetch: { enabled: settings.autoFetch },
+            autoFetch: { enabled: autoFetchEnabled },
             extraEpisodes: settings.extraEpisodes,
             providers: settings.providers,
             playlistMode: settings.playlistMode,

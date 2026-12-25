@@ -26,6 +26,7 @@ const {
     diagnosticMetadata,
     diagnosticSessionId,
     diagnosticVersion,
+    sanitizeStremioSettings,
 } = require("./shared/stremio-protocol");
 const bridgeVersion = require("./package.json").version;
 
@@ -55,7 +56,11 @@ try {
 
 const app = express();
 const PORT = process.env.PORT || 9632;
-const MPV_PATH = process.env.MPV_PATH || "mpv";
+const configuredMpvPath = process.env.MPV_PATH || "mpv";
+// On Windows, the bare command can resolve to mpv.com. That launcher reports
+// a different PID from the player, so it cannot bind the Stremio playback session.
+const MPV_PATH =
+    process.platform === "win32" && /^mpv(?:\.com)?$/i.test(configuredMpvPath) ? "mpv.exe" : configuredMpvPath;
 
 // MPV IPC pipe path — OS-specific default, overridable via env
 function getDefaultMpvPipePath() {
@@ -1327,6 +1332,7 @@ app.post("/play", (req, res) => {
         const existing = readConfig();
         removeLegacyPlaybackFields(existing);
         const entries = getSessionContexts(stremioContext, items);
+        const stremioSettings = sanitizeStremioSettings(req.body.stremioSettings);
         existing.stremioPlayback = {
             version: STREMIO_PLAYBACK_PROTOCOL,
             sessionId,
@@ -1337,6 +1343,7 @@ app.post("/play", (req, res) => {
             catalogVideoIds: getCatalogVideoIds(stremioContext, entries),
             playlistHistoryMode: req.body.playlistHistoryMode === "unwatched" ? "unwatched" : "sequential",
             userscriptVersion: diagnosticVersion(userscriptVersion),
+            ...(Object.keys(stremioSettings).length ? { stremioSettings } : {}),
         };
         try {
             writeConfig(existing);

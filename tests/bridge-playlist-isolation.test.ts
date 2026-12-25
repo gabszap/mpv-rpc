@@ -15,6 +15,7 @@ const originalConfigDir = process.env.STREMIO_MPV_CONFIG_DIR;
 
 beforeAll(async () => {
     process.env.STREMIO_MPV_CONFIG_DIR = tempDir;
+    vi.stubEnv("MPV_PATH", "mpv");
     spawnMock = vi.spyOn(childProcess, "spawn").mockReturnValue({ pid: 123, once: vi.fn(), unref: vi.fn() });
     vi.spyOn(nativeOs, "tmpdir").mockReturnValue(tempDir);
     const imported = await import("../stremio-mpv-bridge/server.js");
@@ -27,6 +28,7 @@ beforeAll(async () => {
 afterAll(async () => {
     if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     if (originalConfigDir === undefined) delete process.env.STREMIO_MPV_CONFIG_DIR;
     else process.env.STREMIO_MPV_CONFIG_DIR = originalConfigDir;
     fs.rmSync(tempDir, { recursive: true, force: true });
@@ -49,7 +51,8 @@ it("opens only the supplied streams despite MPV directory-autoload settings", as
         }),
     });
     expect(response.status).toBe(200);
-    const args = spawnMock.mock.calls[0][1] as string[];
+    const [executable, args] = spawnMock.mock.calls[0] as [string, string[]];
+    expect(executable).toBe(process.platform === "win32" ? "mpv.exe" : "mpv");
     const playlistPath = args.at(-1) as string;
     expect(args.filter((arg) => arg.startsWith("--autocreate-playlist=")).at(-1)).toBe("--autocreate-playlist=no");
     expect(args.filter((arg) => arg.startsWith("--osd-playlist-entry=")).at(-1)).toBe("--osd-playlist-entry=title");
@@ -85,6 +88,13 @@ it("keeps each initial episode bound to the MPV process when settings are saved"
             type: "series",
             catalogVideoIds: ["tt9999:6:11"],
         },
+        stremioSettings: {
+            sync: true,
+            resume: "ask",
+            libraryCreation: "continue-watching",
+            flushOnExit: false,
+            history: "ignored",
+        },
     });
     expect(response.status).toBe(200);
     expect((await post("/config", { iconMode: "compact", stremioMeta: null })).status).toBe(200);
@@ -93,6 +103,10 @@ it("keeps each initial episode bound to the MPV process when settings are saved"
     expect(raw).not.toContain("signature=private");
     const { stremioPlayback } = JSON.parse(raw);
     expect(stremioPlayback).toMatchObject({ version: 1, status: "active", pid: 123, catalogVideoIds: null });
+    expect(stremioPlayback.stremioSettings).toEqual({
+        resume: "ask",
+        libraryCreation: "continue-watching",
+    });
     expect(stremioPlayback.entries[stremioPlayback.selectedPathHash]).toMatchObject({ videoId: "tt2359704:6:11" });
     expect(Object.values(stremioPlayback.entries)).toMatchObject([
         { videoId: "tt2359704:6:11", libraryItemId: "mal:61469" },

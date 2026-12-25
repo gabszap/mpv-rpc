@@ -1,7 +1,12 @@
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { diagnosticSessionId, STREMIO_PLAYBACK_PROTOCOL } from "../../stremio-mpv-bridge/shared/stremio-protocol";
+import {
+    diagnosticSessionId,
+    STREMIO_PLAYBACK_PROTOCOL,
+    type StremioPlaybackSettings,
+    sanitizeStremioSettings,
+} from "../../stremio-mpv-bridge/shared/stremio-protocol";
 import type { MpvData } from "../integrations/mpv";
 import { getCurrentEpisodePosition, hasIndependentPlaybackIdMatch, isPlaybackContextMatchingData } from "./identity";
 
@@ -22,6 +27,7 @@ export type StremioPlaybackContext = {
     pathHash?: string;
     selectedForPlayback?: boolean;
     catalogVideoIds?: string[];
+    stremioSettings?: StremioPlaybackSettings;
     type: "series" | "movie" | null;
     season: number | null;
     episode: number | null;
@@ -413,6 +419,7 @@ function readActiveSessionContext(
         profileScope: readString(session.profileScope),
         authGeneration: readString(session.authGeneration),
         catalogVideoIds,
+        ...(session.stremioSettings ? { stremioSettings: sanitizeStremioSettings(session.stremioSettings) } : {}),
     };
 }
 

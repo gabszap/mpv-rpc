@@ -175,9 +175,6 @@ function alignWatched(watched, videoIds, previousVideoIds) {
     const positions = previousVideoIds ? new Map(videoIds.map((id, index) => [id, index])) : null;
     for (let index = 0; index < bytes.length * 8; index++) {
         if (!isSet(bytes, index)) continue;
-        if (!positions && shift !== 0 && index !== oldAnchorIndex) {
-            throw new Error("Watched anchor changed without a verified previous catalog");
-        }
         const target = positions && previousVideoIds ? (positions.get(previousVideoIds[index]) ?? -1) : index + shift;
         if (target < 0 || target >= videoIds.length) throw new Error("Watched anchor would discard history");
         aligned[target] = true;

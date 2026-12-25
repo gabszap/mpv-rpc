@@ -1,5 +1,6 @@
 // User settings persisted with GM_setValue, plus the v1 -> v2 migration.
 
+import { sanitizeStremioSettings } from "../../shared/stremio-protocol.js";
 import { inferIconMode } from "./icon-mode.js";
 
 // Default active providers (only torrentio + custom)
@@ -64,17 +65,31 @@ function loadProviders() {
 
 /**
  * Mutable user settings. ES module bindings cannot be reassigned from other
- * modules, so every setting lives on this object (settings.autoFetch = ...).
+ * modules, so mutable settings live on this object.
  */
 export const settings = {
     // Default to 2 episodes (unified with bridge + RPC); user can override 1..25
-    autoFetch: GM_getValue("autofetch", GM_getValue("autoFetchEnabled", true)),
     extraEpisodes: GM_getValue("extraEpisodes", 2),
     playlistMode: GM_getValue("playlistMode", "batch"),
-    playlistHistoryMode: GM_getValue("playlistHistoryMode", "sequential") === "unwatched" ? "unwatched" : "sequential",
     mpvShortcut: GM_getValue("mpvShortcut", "v"),
     preferredGroup: GM_getValue("preferredGroup", ""),
     preferredQuality: GM_getValue("preferredQuality", ""),
     mpvArgsStr: GM_getValue("mpvArgsStr", ""),
     providers: loadProviders(),
 };
+
+export function readAutoFetchMode() {
+    if (GM_getValue("autofetch", GM_getValue("autoFetchEnabled", true)) === false) return "off";
+    return GM_getValue("playlistHistoryMode", "sequential") === "unwatched" ? "unwatched" : "sequential";
+}
+
+export function readStremioPreferences() {
+    return {
+        stremioSettings: {
+            resume: "never",
+            libraryCreation: "off",
+            ...sanitizeStremioSettings(GM_getValue("stremioSettings", {})),
+        },
+        playlistHistoryMode: readAutoFetchMode() === "unwatched" ? "unwatched" : "sequential",
+    };
+}
