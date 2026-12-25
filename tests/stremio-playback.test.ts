@@ -1,29 +1,291 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { config } from "../src/core/config";
 import type { MpvData } from "../src/integrations/mpv";
-import type { StremioSyncResult } from "../src/stremio-sync/sync";
+import type { StremioResumePoint, StremioSyncResult } from "../src/stremio-sync/sync";
 
-const { trySync } = vi.hoisted(() => ({ trySync: vi.fn() }));
+const { trySync, readResume, seekResume, canonicalIdentity, revisionCurrent } = vi.hoisted(() => ({
+    trySync: vi.fn(),
+    readResume: vi.fn(),
+    seekResume: vi.fn(),
+    canonicalIdentity: vi.fn(() => ({ videoId: "tt123:1:1" }) as { videoId: string } | null),
+    revisionCurrent: vi.fn(() => true),
+}));
 
 vi.mock("../src/core/config", () => ({ config: { debug: false, syncDryRun: false, stremio: { enabled: true } } }));
-vi.mock("../src/integrations/mpv", () => ({ isMpvPlaybackCurrent: vi.fn() }));
+vi.mock("../src/integrations/mpv", () => ({
+    isMpvPlaybackCurrent: vi.fn(),
+    isMpvPlaybackRevisionCurrent: revisionCurrent,
+    seekStremioResumePosition: seekResume,
+}));
+vi.mock("../src/stremio-sync/identity", () => ({ getCanonicalStremioIdentity: canonicalIdentity }));
 vi.mock("../src/stremio-sync/sync", () => ({
     captureStremioPlayback: (data: MpvData) => ({
         data,
-        context: { libraryItemId: "tt123", videoId: "tt123:1:1" },
+        context: data.mpvPid
+            ? {
+                  libraryItemId: "tt123",
+                  sessionId: `session-${data.mpvPid}`,
+                  videoId: `tt123:1:${data.episode}`,
+                  authGeneration: "active",
+                  selectedForPlayback: data.episode === 1,
+              }
+            : { libraryItemId: "tt123", videoId: "tt123:1:1" },
         authKey: "test",
         capturedAt: Date.now(),
+        authSavedAt: new Date().toISOString(),
     }),
     trySyncStremio: trySync,
+    readStremioResumePosition: readResume,
+    isStremioResumeCurrent: () => true,
 }));
 
 afterEach(() => {
     config.syncDryRun = false;
+    config.stremio.resume = false;
     vi.useRealTimers();
     vi.restoreAllMocks();
 });
 
+function resumeData(mpvPid: number, episode = 1): MpvData {
+    return {
+        media_title: `Example S01E0${episode}`,
+        series_title: "Example",
+        season: 1,
+        episode,
+        episode_title: null,
+        filename: `Example.S01E0${episode}.mkv`,
+        path: `Example.S01E0${episode}.mkv`,
+        mpvPid,
+        mpvPlaybackRevision: episode,
+        pause: true,
+        percent_pos: 0,
+        time_pos: 0,
+        duration: 1000,
+        artist: "",
+        cover_image: null,
+        mal_id: null,
+        total_episodes: null,
+        adjusted_episode: null,
+        playlistPos: episode - 1,
+        playlistCount: 2,
+    };
+}
+
+it("checks resume once per item and holds initial progress while reading the library", async () => {
+    const { updateStremioPlayback, flushStremioPlayback } = await import("../src/stremio-sync/playback");
+    await flushStremioPlayback();
+    vi.clearAllMocks();
+    trySync.mockResolvedValue({ status: "skipped", reason: "test", silent: true });
+    config.stremio.resume = true;
+    seekResume.mockResolvedValue(true);
+    let finish!: (position: StremioResumePoint) => void;
+    readResume.mockReturnValueOnce(new Promise<StremioResumePoint>((resolve) => (finish = resolve)));
+    const data = resumeData(1001);
+
+    updateStremioPlayback(data);
+    updateStremioPlayback(data);
+    expect(trySync).not.toHaveBeenCalled();
+    expect(readResume).toHaveBeenCalledTimes(1);
+
+    finish({ seconds: 24 });
+    await vi.waitFor(() => expect(seekResume).toHaveBeenCalledWith(data, 24, expect.any(Function)));
+    updateStremioPlayback({ ...data, time_pos: 24, mpvPlaybackRevision: 2 });
+    expect(trySync).toHaveBeenCalled();
+    expect(readResume).toHaveBeenCalledTimes(1);
+    await flushStremioPlayback();
+});
+
+it("drops a delayed resume when the playlist advances", async () => {
+    const { updateStremioPlayback, flushStremioPlayback } = await import("../src/stremio-sync/playback");
+    vi.clearAllMocks();
+    trySync.mockResolvedValue({ status: "skipped", reason: "test", silent: true });
+    config.stremio.resume = true;
+    let finish!: (position: StremioResumePoint) => void;
+    readResume.mockReturnValueOnce(new Promise<StremioResumePoint>((resolve) => (finish = resolve)));
+    updateStremioPlayback(resumeData(1002));
+    updateStremioPlayback(resumeData(1002, 2));
+    finish({ seconds: 24 });
+    await vi.waitFor(() => expect(trySync).toHaveBeenCalled());
+    expect(readResume).toHaveBeenCalledTimes(1);
+    expect(seekResume).not.toHaveBeenCalled();
+    await flushStremioPlayback();
+});
+
+it("preserves progress for shutdown when a pending resume outlasts the opening window", async () => {
+    const { updateStremioPlayback, flushStremioPlayback } = await import("../src/stremio-sync/playback");
+    vi.clearAllMocks();
+    config.stremio.resume = true;
+    trySync.mockResolvedValue({ status: "skipped", reason: "test", silent: true });
+    let finish!: (position: StremioResumePoint) => void;
+    readResume.mockReturnValueOnce(new Promise<StremioResumePoint>((resolve) => (finish = resolve)));
+    const data = resumeData(1003);
+
+    updateStremioPlayback({ ...data, time_pos: 4 });
+    const progress = { ...data, time_pos: 6 };
+    updateStremioPlayback(progress);
+    await flushStremioPlayback();
+    finish({ seconds: 24 });
+
+    expect(trySync).toHaveBeenCalledWith(progress, expect.objectContaining({ flush: true }));
+    expect(seekResume).not.toHaveBeenCalled();
+});
+
+it("can use added identity evidence after the first parsed sample", async () => {
+    const { prepareStremioResume, updateStremioPlayback, flushStremioPlayback } = await import(
+        "../src/stremio-sync/playback"
+    );
+    vi.clearAllMocks();
+    config.stremio.resume = true;
+    trySync.mockResolvedValue({ status: "skipped", reason: "test", silent: true });
+    canonicalIdentity.mockReturnValueOnce(null);
+    readResume.mockResolvedValueOnce(null);
+    const data = resumeData(1004);
+
+    prepareStremioResume(data);
+    expect(readResume).not.toHaveBeenCalled();
+    updateStremioPlayback({ ...data, mal_id: 123 });
+    expect(readResume).toHaveBeenCalledTimes(1);
+    await flushStremioPlayback();
+});
+
+it("offers an explicit restart even when MPV loaded an existing position", async () => {
+    const playback = await import("../src/stremio-sync/playback");
+    vi.clearAllMocks();
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    config.stremio.resume = "ask";
+    readResume.mockResolvedValueOnce({ seconds: 72, mtime: "2026-05-11T20:00:00Z" });
+    seekResume.mockResolvedValueOnce(true);
+    trySync.mockResolvedValue({ status: "synced", libraryItemId: "tt123" });
+    const data = { ...resumeData(1010), time_pos: 40, percent_pos: 4 };
+
+    playback.updateStremioPlayback(data);
+    const id = await vi.waitFor(() => {
+        const match = log.mock.calls
+            .flat()
+            .join(" ")
+            .match(/resume (\d+) start/);
+        expect(match).not.toBeNull();
+        return Number(match?.[1]);
+    });
+    expect(seekResume).not.toHaveBeenCalled();
+    expect(trySync).not.toHaveBeenCalled();
+    await expect(playback.chooseStremioResume(id + 1, "start")).resolves.toBe(false);
+    await expect(playback.chooseStremioResume(id, "start")).resolves.toBe(true);
+    expect(seekResume).toHaveBeenCalledWith(data, 0, expect.any(Function), "opening-choice");
+
+    playback.updateStremioPlayback(data);
+    expect(trySync).not.toHaveBeenCalled();
+    const progress = { ...data, time_pos: 8, percent_pos: 0.8, mpvPlaybackRevision: 2 };
+    playback.updateStremioPlayback(progress);
+    await vi.waitFor(() =>
+        expect(trySync).toHaveBeenCalledWith(
+            progress,
+            expect.objectContaining({ restartFrom: { seconds: 72, mtime: "2026-05-11T20:00:00Z" } }),
+        ),
+    );
+    await playback.flushStremioPlayback();
+    expect(trySync).toHaveBeenLastCalledWith(
+        progress,
+        expect.objectContaining({ flush: true, restartFrom: undefined }),
+    );
+});
+
+it("expires the console offer after a manual seek", async () => {
+    const playback = await import("../src/stremio-sync/playback");
+    vi.clearAllMocks();
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    config.stremio.resume = "ask";
+    readResume.mockResolvedValueOnce({ seconds: 72 });
+    const data = resumeData(1011);
+    playback.updateStremioPlayback(data);
+    const id = await vi.waitFor(() => {
+        const match = log.mock.calls
+            .flat()
+            .join(" ")
+            .match(/resume (\d+) stremio/);
+        expect(match).not.toBeNull();
+        return Number(match?.[1]);
+    });
+    revisionCurrent.mockReturnValue(false);
+    await expect(playback.chooseStremioResume(id, "stremio")).resolves.toBe(false);
+    expect(seekResume).not.toHaveBeenCalled();
+    revisionCurrent.mockReturnValue(true);
+    await playback.flushStremioPlayback();
+});
+
+it("keeps MPV playing and protects the higher remote position when the offer times out", async () => {
+    const playback = await import("../src/stremio-sync/playback");
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    config.stremio.resume = "ask";
+    readResume.mockResolvedValueOnce({ seconds: 72 });
+    const data = { ...resumeData(1012), time_pos: 8 };
+    playback.updateStremioPlayback(data);
+    await vi.advanceTimersByTimeAsync(29_999);
+    playback.updateStremioPlayback(data);
+    expect(trySync).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    playback.updateStremioPlayback(data);
+    expect(trySync).toHaveBeenCalledWith(data, expect.objectContaining({ preserveHigherProgress: true }));
+    expect(seekResume).not.toHaveBeenCalled();
+    await playback.flushStremioPlayback();
+});
+
+it("uses the remote position in always mode even after native resume", async () => {
+    const playback = await import("../src/stremio-sync/playback");
+    vi.clearAllMocks();
+    config.stremio.resume = "always";
+    readResume.mockResolvedValueOnce({ seconds: 32 });
+    seekResume.mockResolvedValueOnce(true);
+    const data = { ...resumeData(1013), time_pos: 71 };
+    playback.updateStremioPlayback(data);
+    await vi.waitFor(() => expect(seekResume).toHaveBeenCalledWith(data, 32, expect.any(Function), "opening-choice"));
+    await playback.flushStremioPlayback();
+});
+
+it("flushes the current MPV sample with progress protection when closed during an offer", async () => {
+    const playback = await import("../src/stremio-sync/playback");
+    vi.clearAllMocks();
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    config.stremio.resume = "ask";
+    readResume.mockResolvedValueOnce({ seconds: 72 });
+    const data = { ...resumeData(1014), time_pos: 90, percent_pos: 9 };
+    playback.updateStremioPlayback(data);
+    await vi.waitFor(() => expect(log).toHaveBeenCalledWith(expect.stringContaining("Keep MPV playback")));
+    expect(trySync).not.toHaveBeenCalled();
+    await playback.flushStremioPlayback();
+    expect(trySync).toHaveBeenCalledWith(data, expect.objectContaining({ flush: true, preserveHigherProgress: true }));
+});
+
+it("keeps the flush sample if MPV rejects the chosen seek", async () => {
+    const playback = await import("../src/stremio-sync/playback");
+    vi.clearAllMocks();
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    config.stremio.resume = "ask";
+    readResume.mockResolvedValueOnce({ seconds: 72 });
+    seekResume.mockResolvedValueOnce(false);
+    const data = { ...resumeData(1015), time_pos: 90, percent_pos: 9 };
+    playback.updateStremioPlayback(data);
+    const id = await vi.waitFor(() => {
+        const match = log.mock.calls
+            .flat()
+            .join(" ")
+            .match(/resume (\d+) start/);
+        expect(match).not.toBeNull();
+        return Number(match?.[1]);
+    });
+
+    await expect(playback.chooseStremioResume(id, "start")).resolves.toBe(false);
+    await playback.flushStremioPlayback();
+    expect(trySync).toHaveBeenCalledWith(
+        data,
+        expect.objectContaining({ flush: true, preserveHigherProgress: true, restartFrom: undefined }),
+    );
+});
+
 it("retains the disconnect flush when an in-flight sync starts a datastore backoff", async () => {
+    vi.clearAllMocks();
     vi.useFakeTimers();
     const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
     let finish!: (result: StremioSyncResult) => void;
@@ -70,4 +332,27 @@ it("retains the disconnect flush when an in-flight sync starts a datastore backo
     updateStremioPlayback(data);
     await vi.advanceTimersByTimeAsync(0);
     expect(log).not.toHaveBeenCalled();
+});
+
+it("cancels a hung sync at the shutdown deadline without attempting a late flush", async () => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    let activeSignal: AbortSignal | undefined;
+    trySync.mockImplementationOnce((_data, options) => {
+        activeSignal = options.signal;
+        return new Promise((resolve) => {
+            options.signal?.addEventListener("abort", () => resolve({ status: "error", reason: "aborted" }), {
+                once: true,
+            });
+        });
+    });
+    const { updateStremioPlayback, flushStremioPlayback } = await import("../src/stremio-sync/playback");
+    updateStremioPlayback({ ...resumeData(1016), time_pos: 20 });
+    const stopping = flushStremioPlayback();
+    await vi.advanceTimersByTimeAsync(3999);
+    expect(activeSignal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await stopping;
+    expect(activeSignal?.aborted).toBe(true);
+    expect(trySync).toHaveBeenCalledTimes(1);
 });

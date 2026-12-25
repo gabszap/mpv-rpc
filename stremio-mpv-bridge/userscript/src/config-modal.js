@@ -1,6 +1,6 @@
 // Configuration modal UI and saving its values.
 
-import { bridgeState, checkServer, postBridgeConfig } from "./bridge-api.js";
+import { bridgeState, checkServer, clearLegacyPlaybackContext, postBridgeConfig } from "./bridge-api.js";
 import { showConfirmModal } from "./confirm-modal.js";
 import { CONFIG } from "./constants.js";
 import { updateButtonInfo } from "./floating-ui.js";
@@ -408,6 +408,15 @@ export function createConfigModal() {
                     </div>
 
                     <div class="mpv-form-group">
+                        <label for="mpv-playlist-history" class="mpv-label">Episodes to queue</label>
+                        <select id="mpv-playlist-history" class="mpv-input">
+                            <option value="sequential" ${settings.playlistHistoryMode === "sequential" ? "selected" : ""}>Next episodes in order</option>
+                            <option value="unwatched" ${settings.playlistHistoryMode === "unwatched" ? "selected" : ""}>Next unwatched episodes</option>
+                        </select>
+                        <div class="mpv-help" style="margin-top: 6px;">Applies to the playlist and Auto-Fetch the next time you open an episode in MPV.</div>
+                    </div>
+
+                    <div class="mpv-form-group">
                         <label class="mpv-label">Auto-Fetch Episodes</label>
                         <div class="mpv-checkbox-group" style="justify-content: space-between;">
                             <span style="font-size: 13px; color: #ccc;">Automatically request the next episodes near playlist end</span>
@@ -498,6 +507,11 @@ export function createConfigModal() {
                                 <button type="button" class="mpv-btn mpv-preset-btn" data-preset="--profile=fast --hwdec=auto" style="flex: 1; font-size: 13px; padding: 10px 14px; background: rgba(255,255,255,0.05); color: #eee; border: 1px solid rgba(255,255,255,0.1); border-radius: 8px; transition: all 0.2s;">Low End</button>
                             </div>
                         </div>
+                    </div>
+
+                    <div class="mpv-form-group">
+                        <button type="button" class="mpv-btn mpv-btn-cancel" id="mpv-clear-legacy-context">Clear legacy playback data</button>
+                        <div class="mpv-help" style="margin-top: 6px;">Use when an older bridge saved the wrong title. Reopen the episode to rebuild its playback data.</div>
                     </div>
 
                     <div class="mpv-form-group" style="margin-top: 30px; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 20px;">
@@ -805,6 +819,19 @@ export function createConfigModal() {
         closeModal();
     });
 
+    const clearLegacyButton = modal.querySelector("#mpv-clear-legacy-context");
+    clearLegacyButton.addEventListener("click", async () => {
+        clearLegacyButton.disabled = true;
+        try {
+            if (await clearLegacyPlaybackContext()) showToast("Legacy playback data cleared", "success");
+            else showToast("No legacy playback data found", "info");
+        } catch {
+            showToast("Could not clear legacy playback data. Check the bridge.", "error");
+        } finally {
+            clearLegacyButton.disabled = false;
+        }
+    });
+
     modal.querySelector("#mpv-reset-defaults")?.addEventListener("click", () => {
         showConfirmModal(
             "Reset Settings",
@@ -812,6 +839,7 @@ export function createConfigModal() {
             () => {
                 GM_setValue("providers", DEFAULT_ACTIVE);
                 GM_setValue("playlistMode", "batch");
+                GM_setValue("playlistHistoryMode", "sequential");
                 GM_setValue("extraEpisodes", 2);
                 GM_setValue("mpvShortcut", "v");
                 GM_setValue("preferredGroup", "");
@@ -827,6 +855,7 @@ export function createConfigModal() {
                 settings.providers = [...DEFAULT_ACTIVE];
                 settings.autoFetch = true;
                 settings.playlistMode = "batch";
+                settings.playlistHistoryMode = "sequential";
                 settings.extraEpisodes = 2;
                 settings.mpvShortcut = "v";
                 settings.preferredGroup = "";
@@ -1335,6 +1364,9 @@ function saveConfig() {
 
     settings.playlistMode = selectedMode ? selectedMode.value : "batch";
     GM_setValue("playlistMode", settings.playlistMode);
+    settings.playlistHistoryMode =
+        modal.querySelector("#mpv-playlist-history")?.value === "unwatched" ? "unwatched" : "sequential";
+    GM_setValue("playlistHistoryMode", settings.playlistHistoryMode);
 
     settings.mpvShortcut = (shortcutInput.value || "v").toLowerCase();
     GM_setValue("mpvShortcut", settings.mpvShortcut);

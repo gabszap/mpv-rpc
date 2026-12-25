@@ -8,7 +8,12 @@ import { encodeWatched } from "../src/stremio-sync/bitset";
 import * as context from "../src/stremio-sync/context";
 import { logStremioSkipDetail } from "../src/stremio-sync/logging";
 import * as meta from "../src/stremio-sync/meta";
-import { resetStremioSyncStateForTests, trySyncStremio } from "../src/stremio-sync/sync";
+import {
+    captureStremioPlayback,
+    readStremioResumePosition,
+    resetStremioSyncStateForTests,
+    trySyncStremio,
+} from "../src/stremio-sync/sync";
 
 vi.mock("../src/core/config", () => ({
     config: {
@@ -25,6 +30,7 @@ vi.mock("../src/core/config", () => ({
 vi.mock("../src/stremio-sync/api", () => ({
     getAuthenticatedStremioProfileId: vi.fn(),
     getLibraryItem: vi.fn(),
+    getLibraryItemForCreation: vi.fn(),
     putLibraryItem: vi.fn(),
     nowTimestamp: () => "2026-05-11T20:00:00.000-04:00",
 }));
@@ -39,6 +45,7 @@ vi.mock("../src/stremio-sync/context", () => ({
 
 vi.mock("../src/stremio-sync/meta", () => ({
     fetchVideoIds: vi.fn(),
+    fetchCinemetaLibraryPreview: vi.fn(),
 }));
 
 const TEST_AUTH = {
@@ -81,10 +88,12 @@ function createMpvData(overrides: Partial<MpvData> = {}): MpvData {
 
 describe("Stremio sync MVP", () => {
     beforeEach(() => {
-        vi.clearAllMocks();
+        vi.resetAllMocks();
         resetStremioSyncStateForTests();
         config.debug = false;
         config.syncDryRun = false;
+        config.stremio.libraryCreation = "off";
+        config.stremio.history = false;
         vi.mocked(auth.getStremioAuth).mockReturnValue(TEST_AUTH);
         vi.mocked(api.getAuthenticatedStremioProfileId).mockResolvedValue(TEST_AUTH.profileId);
         mockPlaybackContext({
@@ -98,6 +107,8 @@ describe("Stremio sync MVP", () => {
             episodesInSeason: 12,
         });
         vi.mocked(meta.fetchVideoIds).mockResolvedValue(null);
+        vi.mocked(meta.fetchCinemetaLibraryPreview).mockResolvedValue(null);
+        vi.mocked(api.getLibraryItemForCreation).mockResolvedValue(null);
         vi.mocked(api.getLibraryItem).mockImplementation(async (_id) => ({
             _id,
             _mtime: "2026-03-15T10:00:00.000Z",
@@ -110,6 +121,404 @@ describe("Stremio sync MVP", () => {
             },
         }));
         vi.mocked(api.putLibraryItem).mockResolvedValue();
+    });
+
+    function resumeSnapshot() {
+        mockPlaybackContext({
+            libraryItemId: "tt1234567",
+            imdbId: "tt1234567",
+            videoId: "tt1234567:1:2",
+            name: "Example",
+            type: "series",
+            season: 1,
+            episode: 2,
+            episodesInSeason: 12,
+            sessionId: "session-a",
+            accountId: createHash("sha256").update(TEST_AUTH.authKey).digest("hex"),
+            catalogVideoIds: ["tt1234567:1:1", "tt1234567:1:2"],
+        });
+        return captureStremioPlayback(createMpvData({ time_pos: 0, percent_pos: 0 }));
+    }
+
+    describe("opt-in history reconciliation", () => {
+        const episode1 = "tt1234567:1:1";
+        const episode2 = "tt1234567:1:2";
+        const item: api.LibraryItem = {
+            _id: "tt1234567",
+            type: "series",
+            state: { video_id: episode2, timeOffset: 300000, duration: 1500000, watched: null },
+        };
+
+        async function open(initial: api.LibraryItem | null = item) {
+            config.stremio.history = true;
+            const snapshot = resumeSnapshot();
+            vi.mocked(api.getLibraryItem).mockResolvedValue(initial);
+            await trySyncStremio(snapshot.data, { snapshot });
+            return snapshot;
+        }
+
+        it("reads only the active item once at opening below the write threshold", async () => {
+            const snapshot = await open();
+            await trySyncStremio(snapshot.data, { snapshot });
+            expect(api.getLibraryItem).toHaveBeenCalledTimes(1);
+            expect(api.getLibraryItem).toHaveBeenCalledWith(item._id, TEST_AUTH.authKey);
+            expect(api.putLibraryItem).not.toHaveBeenCalled();
+        });
+
+        it("keeps remote progress through subsequent ticks and flush after another client switches episodes", async () => {
+            const snapshot = await open();
+            vi.mocked(api.getLibraryItem).mockResolvedValue({
+                ...item,
+                state: { ...item.state, video_id: episode1, timeOffset: 400000 },
+            });
+            for (const time_pos of [320, 325, 330]) {
+                const data = createMpvData({ time_pos });
+                await trySyncStremio(data, { snapshot: { ...snapshot, data }, flush: time_pos === 330 });
+            }
+            expect(api.putLibraryItem).not.toHaveBeenCalled();
+        });
+
+        it("uses the resume read as the opening observation before the first progress write", async () => {
+            config.stremio.history = true;
+            const snapshot = resumeSnapshot();
+            vi.mocked(api.getLibraryItem).mockResolvedValue(item);
+            await expect(readStremioResumePosition(snapshot)).resolves.toMatchObject({ seconds: 300 });
+
+            vi.mocked(api.getLibraryItem).mockResolvedValue({ ...item, state: { ...item.state, timeOffset: 450000 } });
+            const data = createMpvData({ time_pos: 310 });
+            await trySyncStremio(data, { snapshot: { ...snapshot, data } });
+            expect(api.putLibraryItem).not.toHaveBeenCalled();
+        });
+
+        it("applies only the local watched mark to the latest item when remote progress changed", async () => {
+            const snapshot = await open();
+            const watched = encodeWatched({ anchorVideoId: episode1, anchorLength: 1, watchedEpisodes: [true, false] });
+            vi.mocked(api.getLibraryItem).mockResolvedValue({
+                ...item,
+                state: { ...item.state, video_id: episode1, timeOffset: 400000, watched },
+            });
+            const data = createMpvData({ time_pos: 1400, percent_pos: 93 });
+            await trySyncStremio(data, { snapshot: { ...snapshot, data } });
+            const updated = vi.mocked(api.putLibraryItem).mock.calls[0]?.[0];
+            expect(updated?.state).toMatchObject({ video_id: episode1, timeOffset: 400000 });
+            expect(updated?.state?.watched).toBe(
+                encodeWatched({ anchorVideoId: episode2, anchorLength: 2, watchedEpisodes: [true, true] }),
+            );
+        });
+
+        it("keeps a manual unmark of the current episode while saving normal progress", async () => {
+            const watched = encodeWatched({ anchorVideoId: episode2, anchorLength: 2, watchedEpisodes: [true, true] });
+            const snapshot = await open({ ...item, state: { ...item.state, watched, timesWatched: 2 } });
+            const remoteWatched = encodeWatched({
+                anchorVideoId: episode1,
+                anchorLength: 1,
+                watchedEpisodes: [true, false],
+            });
+            vi.mocked(api.getLibraryItem).mockResolvedValue({
+                ...item,
+                state: { ...item.state, watched: remoteWatched, timesWatched: 1 },
+            });
+            const data = createMpvData({ time_pos: 1400, percent_pos: 93 });
+            await trySyncStremio(data, { snapshot: { ...snapshot, data } });
+            expect(api.putLibraryItem).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    state: expect.objectContaining({ timeOffset: 1400000, watched: remoteWatched, timesWatched: 1 }),
+                }),
+                TEST_AUTH.authKey,
+            );
+        });
+
+        it("does not write a removed record with library creation disabled", async () => {
+            const snapshot = await open();
+            vi.mocked(api.getLibraryItem).mockResolvedValue({ ...item, removed: true, temp: false });
+            const data = createMpvData({ time_pos: 1400, percent_pos: 93 });
+            await trySyncStremio(data, { snapshot: { ...snapshot, data } });
+            const next = createMpvData({ time_pos: 1410, percent_pos: 94 });
+            await trySyncStremio(next, { snapshot: { ...snapshot, data: next } });
+            expect(api.putLibraryItem).not.toHaveBeenCalled();
+            expect(api.getLibraryItem).toHaveBeenCalledTimes(2);
+        });
+
+        it("does not replace an acknowledged watched bitset with an older read", async () => {
+            const stale = { ...item, _mtime: "2026-03-15T10:00:00.000Z" };
+            const snapshot = await open(stale);
+            const data = createMpvData({ time_pos: 1400, percent_pos: 93 });
+            await trySyncStremio(data, { snapshot: { ...snapshot, data } });
+            const confirmed = vi.mocked(api.putLibraryItem).mock.calls[0][0];
+            vi.mocked(api.getLibraryItem).mockResolvedValue({ ...stale, state: { ...confirmed.state, watched: null } });
+            const next = createMpvData({ time_pos: 1410, percent_pos: 94 });
+            await trySyncStremio(next, { snapshot: { ...snapshot, data: next }, flush: true });
+            expect(api.putLibraryItem).toHaveBeenCalledTimes(1);
+
+            vi.mocked(api.getLibraryItem).mockResolvedValue(confirmed);
+            await trySyncStremio(next, { snapshot: { ...snapshot, data: next }, flush: true });
+            expect(vi.mocked(api.putLibraryItem).mock.calls[1]?.[0].state?.watched).toBe(confirmed.state?.watched);
+        });
+
+        it("continues saving progress if its own timed-out write is visible on the next read", async () => {
+            const snapshot = await open();
+            const data = createMpvData({ time_pos: 1400, percent_pos: 93 });
+            vi.mocked(api.putLibraryItem).mockImplementationOnce(async (written) => {
+                vi.mocked(api.getLibraryItem).mockResolvedValue(written);
+                throw new Error("Datastore timed out after applying the write");
+            });
+            await expect(trySyncStremio(data, { snapshot: { ...snapshot, data } })).resolves.toMatchObject({
+                status: "error",
+            });
+            const next = createMpvData({ time_pos: 1410, percent_pos: 94 });
+            await trySyncStremio(next, { snapshot: { ...snapshot, data: next }, flush: true });
+            expect(vi.mocked(api.putLibraryItem).mock.calls[1]?.[0].state?.timeOffset).toBe(1410000);
+        });
+
+        it("starts with independent history after switching credentials for the same library item", async () => {
+            const profileASnapshot = await open();
+            const originalContext = profileASnapshot.context;
+            if (!originalContext) throw new Error("Expected a versioned playback context");
+            const profileB = { ...TEST_AUTH, authKey: "key-b", profileId: "profile-b", generation: "generation-b" };
+            vi.mocked(auth.getStremioAuth).mockReturnValue(profileB);
+            vi.mocked(api.getAuthenticatedStremioProfileId).mockResolvedValue(profileB.profileId);
+            mockPlaybackContext({
+                ...originalContext,
+                accountId: createHash("sha256").update(profileB.authKey).digest("hex"),
+                authGeneration: profileB.generation,
+                profileScope: createHash("sha256").update(profileB.profileId).digest("hex"),
+            });
+            vi.mocked(api.getLibraryItem).mockResolvedValue({ ...item, state: { ...item.state, timeOffset: 350000 } });
+            const data = createMpvData({ time_pos: 420 });
+            await trySyncStremio(data, { snapshot: captureStremioPlayback(data) });
+            expect(api.putLibraryItem).toHaveBeenCalledExactlyOnceWith(
+                expect.objectContaining({ state: expect.objectContaining({ timeOffset: 420000 }) }),
+                profileB.authKey,
+            );
+        });
+
+        it("preserves the watched episode IDs when the same bitset is read against a reordered catalog", async () => {
+            const episode3 = "tt1234567:1:3";
+            const episode4 = "tt1234567:1:4";
+            const watched = encodeWatched({
+                anchorVideoId: episode3,
+                anchorLength: 3,
+                watchedEpisodes: [true, false, true, false],
+            });
+            config.stremio.history = true;
+            const initial = resumeSnapshot();
+            const originalContext = initial.context;
+            if (!originalContext) throw new Error("Expected a versioned playback context");
+            const setCatalog = (catalogVideoIds: string[]) =>
+                mockPlaybackContext({ ...originalContext, catalogVideoIds });
+            setCatalog([episode1, episode2, episode3, episode4]);
+            vi.mocked(api.getLibraryItem).mockResolvedValue({ ...item, state: { ...item.state, watched } });
+            await trySyncStremio(initial.data, { snapshot: captureStremioPlayback(initial.data) });
+
+            setCatalog([episode2, episode1, episode3, episode4]);
+            const data = createMpvData({ time_pos: 1400, percent_pos: 93 });
+            await trySyncStremio(data, { snapshot: captureStremioPlayback(data) });
+            expect(vi.mocked(api.putLibraryItem).mock.calls[0]?.[0].state?.watched).toBe(
+                encodeWatched({ anchorVideoId: episode3, anchorLength: 3, watchedEpisodes: [true, true, true, false] }),
+            );
+        });
+    });
+
+    const resumeItem = {
+        _id: "tt1234567",
+        type: "series",
+        state: { video_id: "tt1234567:1:2", duration: 1500000, timeOffset: 864000 },
+    };
+
+    it("reads the scoped offset for the exact episode without writing to the library", async () => {
+        vi.mocked(api.getLibraryItem).mockResolvedValue(resumeItem);
+        await expect(readStremioResumePosition(resumeSnapshot())).resolves.toMatchObject({ seconds: 864 });
+        expect(api.getAuthenticatedStremioProfileId).toHaveBeenCalledWith(TEST_AUTH.authKey, expect.any(AbortSignal));
+        expect(api.putLibraryItem).not.toHaveBeenCalled();
+    });
+
+    it("resumes a native temporary item even though it is outside the saved library", async () => {
+        vi.mocked(api.getLibraryItem).mockResolvedValue({ ...resumeItem, temp: true, removed: true });
+        await expect(readStremioResumePosition(resumeSnapshot())).resolves.toMatchObject({ seconds: 864 });
+    });
+
+    const preview = {
+        name: "Verified Example",
+        poster: "https://example.test/poster.jpg",
+        posterShape: "poster" as const,
+    };
+
+    it.each([
+        ["continue-watching", true],
+        ["add-to-library", false],
+    ] as const)("creates an absent scoped item with the %s policy", async (policy, temporary) => {
+        config.stremio.libraryCreation = policy;
+        vi.mocked(api.getLibraryItem).mockResolvedValue(null);
+        vi.mocked(meta.fetchCinemetaLibraryPreview).mockResolvedValue(preview);
+        vi.mocked(api.putLibraryItem).mockImplementationOnce(async (item) => {
+            vi.mocked(api.getLibraryItemForCreation).mockResolvedValue(item);
+        });
+        const data = createMpvData();
+        const snapshot = { ...resumeSnapshot(), data };
+        await expect(trySyncStremio(data, { snapshot })).resolves.toEqual({
+            status: "synced",
+            libraryItemId: "tt1234567",
+        });
+        expect(api.getLibraryItemForCreation).toHaveBeenCalledTimes(2);
+        expect(api.putLibraryItem).toHaveBeenCalledWith(
+            expect.objectContaining({
+                ...preview,
+                _id: "tt1234567",
+                _ctime: expect.any(String),
+                temp: temporary,
+                removed: temporary,
+                state: expect.objectContaining({ video_id: "tt1234567:1:2", timeOffset: 123000, timesWatched: 0 }),
+            }),
+            TEST_AUTH.authKey,
+        );
+    });
+
+    it("preserves a removed item discovered before creation", async () => {
+        config.stremio.libraryCreation = "add-to-library";
+        vi.mocked(api.getLibraryItem).mockResolvedValue(null);
+        vi.mocked(meta.fetchCinemetaLibraryPreview).mockResolvedValue(preview);
+        vi.mocked(api.getLibraryItemForCreation).mockResolvedValue({ ...resumeItem, removed: true, temp: false });
+        const data = createMpvData();
+        const snapshot = { ...resumeSnapshot(), data };
+        await expect(trySyncStremio(data, { snapshot })).resolves.toMatchObject({ status: "skipped" });
+        expect(api.putLibraryItem).not.toHaveBeenCalled();
+    });
+
+    it("keeps a record another device creates with newer progress during the lookup", async () => {
+        config.stremio.libraryCreation = "continue-watching";
+        vi.mocked(api.getLibraryItem).mockResolvedValue(null);
+        vi.mocked(meta.fetchCinemetaLibraryPreview).mockResolvedValue(preview);
+        vi.mocked(api.getLibraryItemForCreation).mockResolvedValue({
+            ...resumeItem,
+            _mtime: new Date().toISOString(),
+            removed: false,
+            temp: false,
+        });
+        const data = createMpvData();
+        const snapshot = { ...resumeSnapshot(), data, capturedAt: Date.now() - 1_000 };
+        await expect(trySyncStremio(data, { snapshot })).resolves.toMatchObject({ status: "skipped" });
+        expect(api.putLibraryItem).not.toHaveBeenCalled();
+    });
+
+    it("previews a conditional creation during dry-run without contacting Stremio", async () => {
+        config.syncDryRun = true;
+        config.stremio.libraryCreation = "continue-watching";
+        const logger = vi.spyOn(console, "log").mockImplementation(() => undefined);
+        const data = createMpvData();
+        const snapshot = { ...resumeSnapshot(), data };
+        await trySyncStremio(data, { snapshot });
+        expect(logger).toHaveBeenCalledWith(
+            "[Stremio][dry-run] If absent, create tt1234567 (tt1234567:1:2) with continue-watching",
+        );
+        expect(api.getLibraryItem).not.toHaveBeenCalled();
+        expect(api.getLibraryItemForCreation).not.toHaveBeenCalled();
+        expect(api.putLibraryItem).not.toHaveBeenCalled();
+        logger.mockRestore();
+    });
+
+    it("does not confirm a watched mark when the creation readback drops the bitset", async () => {
+        config.stremio.libraryCreation = "continue-watching";
+        vi.mocked(api.getLibraryItem).mockResolvedValue(null);
+        vi.mocked(meta.fetchCinemetaLibraryPreview).mockResolvedValue(preview);
+        vi.mocked(api.putLibraryItem).mockImplementationOnce(async (item) => {
+            expect(item.state?.watched).toEqual(expect.any(String));
+            vi.mocked(api.getLibraryItemForCreation).mockResolvedValue({
+                ...item,
+                state: { ...item.state, watched: null },
+            });
+        });
+        const data = createMpvData({ percent_pos: 90, time_pos: 1350 });
+        const snapshot = { ...resumeSnapshot(), data };
+        await expect(trySyncStremio(data, { snapshot })).resolves.toEqual({
+            status: "error",
+            reason: "library-creation-not-confirmed",
+        });
+    });
+
+    it("stops before a creation write when the profile changes during metadata lookup", async () => {
+        config.stremio.libraryCreation = "continue-watching";
+        vi.mocked(api.getLibraryItem).mockResolvedValue(null);
+        vi.mocked(meta.fetchCinemetaLibraryPreview).mockImplementationOnce(async () => {
+            vi.mocked(auth.getStremioAuth).mockReturnValue(null);
+            return preview;
+        });
+        const data = createMpvData();
+        const snapshot = { ...resumeSnapshot(), data };
+        await expect(trySyncStremio(data, { snapshot })).resolves.toMatchObject({ status: "skipped" });
+        expect(api.getLibraryItemForCreation).not.toHaveBeenCalled();
+        expect(api.putLibraryItem).not.toHaveBeenCalled();
+    });
+
+    it("does not create after an IPC playback transition during the final read", async () => {
+        config.stremio.libraryCreation = "continue-watching";
+        vi.mocked(api.getLibraryItem).mockResolvedValue(null);
+        vi.mocked(meta.fetchCinemetaLibraryPreview).mockResolvedValue(preview);
+        let unchanged = true;
+        vi.mocked(api.getLibraryItemForCreation).mockImplementationOnce(async () => {
+            unchanged = false;
+            return null;
+        });
+        const data = createMpvData();
+        const snapshot = { ...resumeSnapshot(), data };
+        await expect(trySyncStremio(data, { snapshot, isPlaybackUnchanged: () => unchanged })).resolves.toMatchObject({
+            status: "skipped",
+        });
+        expect(api.putLibraryItem).not.toHaveBeenCalled();
+    });
+
+    it("reads the offset of an exact movie item", async () => {
+        mockPlaybackContext({
+            libraryItemId: "tt1234567",
+            imdbId: "tt1234567",
+            videoId: "tt1234567",
+            name: "Example",
+            type: "movie",
+            season: null,
+            episode: null,
+            episodesInSeason: null,
+            sessionId: "session-a",
+            accountId: createHash("sha256").update(TEST_AUTH.authKey).digest("hex"),
+        });
+        vi.mocked(api.getLibraryItem).mockResolvedValue({
+            _id: "tt1234567",
+            type: "movie",
+            state: { video_id: "tt1234567", duration: 1500000, timeOffset: 864000 },
+        });
+        const data = createMpvData({ filename: "Example.mkv", season: null, episode: null, time_pos: 0 });
+        await expect(readStremioResumePosition(captureStremioPlayback(data))).resolves.toMatchObject({ seconds: 864 });
+    });
+
+    it.each([
+        { video_id: "tt1234567:1:1" },
+        { timeOffset: "864000" },
+        { timeOffset: 1499999 },
+        { duration: 1320000 },
+        { flaggedWatched: 1 },
+        { watched: "unknown-format" },
+        {
+            watched: encodeWatched({
+                anchorVideoId: "tt1234567:1:2",
+                anchorLength: 2,
+                watchedEpisodes: [false, true],
+            }),
+        },
+    ])("does not resume an invalid or completed remote position %j", async (state) => {
+        vi.mocked(api.getLibraryItem).mockResolvedValue({ ...resumeItem, state: { ...resumeItem.state, ...state } });
+        await expect(readStremioResumePosition(resumeSnapshot())).resolves.toBeNull();
+    });
+
+    it("discards a delayed library read after the scoped credentials are revoked", async () => {
+        vi.mocked(api.getLibraryItem).mockImplementationOnce(async () => {
+            vi.mocked(auth.getStremioAuth).mockReturnValue(null);
+            return resumeItem;
+        });
+        await expect(readStremioResumePosition(resumeSnapshot())).resolves.toBeNull();
+    });
+
+    it("does not read remote progress in dry-run", async () => {
+        config.syncDryRun = true;
+        await expect(readStremioResumePosition(resumeSnapshot())).resolves.toBeNull();
+        expect(api.getLibraryItem).not.toHaveBeenCalled();
     });
 
     it("skips when auth is missing", async () => {
@@ -1348,6 +1757,56 @@ describe("Stremio sync MVP", () => {
         });
 
         expect(api.putLibraryItem).toHaveBeenCalledTimes(1);
+    });
+
+    it("preserves the remote offset while local playback from the same episode is behind", async () => {
+        vi.mocked(api.getLibraryItem).mockResolvedValue({
+            _id: "tt1234567",
+            state: { video_id: "tt1234567:1:2", timeOffset: 500_000 },
+        });
+        await expect(trySyncStremio(createMpvData(), { preserveHigherProgress: true })).resolves.toEqual({
+            status: "skipped",
+            reason: "remote-progress-preserved",
+        });
+        expect(api.putLibraryItem).not.toHaveBeenCalled();
+    });
+
+    it("preserves a higher position when the offered restart has no remote version", async () => {
+        vi.mocked(api.getLibraryItem).mockResolvedValue({
+            _id: "tt1234567",
+            state: { video_id: "tt1234567:1:2", timeOffset: 500_000 },
+        });
+        const result = await trySyncStremio(createMpvData(), {
+            preserveHigherProgress: true,
+            restartFrom: { seconds: 500 },
+        });
+        expect(result.status).toBe("skipped");
+        expect(api.putLibraryItem).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        [500_000, "version-a", "synced"],
+        [600_000, "version-a", "skipped"],
+        [500_000, "version-b", "skipped"],
+    ])("compares the offered state before restarting from %i ms, version %s", async (offset, mtime, status) => {
+        vi.mocked(api.getLibraryItem).mockResolvedValue({
+            _id: "tt1234567",
+            _mtime: mtime,
+            state: { video_id: "tt1234567:1:2", timeOffset: offset },
+        });
+        const result = await trySyncStremio(createMpvData(), {
+            preserveHigherProgress: true,
+            restartFrom: { seconds: 500, mtime: "version-a" },
+        });
+        expect(result.status).toBe(status);
+        if (status === "synced") {
+            expect(api.putLibraryItem).toHaveBeenCalledWith(
+                expect.objectContaining({ state: expect.objectContaining({ timeOffset: 123_000 }) }),
+                TEST_AUTH.authKey,
+            );
+        } else {
+            expect(api.putLibraryItem).not.toHaveBeenCalled();
+        }
     });
 
     it("updates only Continue Watching MVP fields", async () => {

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { getSeriesVideoRoot } from "../../stremio-mpv-bridge/shared/stremio-metadata";
 import type { MpvData } from "../integrations/mpv";
 import { readStremioPlaybackContext, type StremioPlaybackContext } from "../stremio-sync/context";
 import {
@@ -102,9 +103,11 @@ export async function checkAndTriggerAutoFetch(data: MpvData): Promise<void> {
 
     const context = readStremioPlaybackContext(data);
     const identity = context && getCanonicalStremioIdentity(resolveLegacyPosition(context, data), data);
+    const nativeSeries =
+        identity?.context.sessionId && getSeriesVideoRoot(identity.videoId) === identity.context.libraryItemId;
     if (
-        !identity?.context.imdbId ||
-        !identity.videoId ||
+        !identity?.videoId ||
+        (!identity.context.imdbId && !nativeSeries) ||
         identity.context.type !== "series" ||
         identity.season === null ||
         identity.season < 1 ||
@@ -148,6 +151,17 @@ export async function checkAndTriggerAutoFetch(data: MpvData): Promise<void> {
 
         const health = await fetch("http://localhost:9632/health", { signal: AbortSignal.timeout(3000) });
         if (!health.ok || activePlaybackKey !== playbackKey) return;
+        let legacyContextRevision: string | undefined;
+        if (!meta.sessionId) {
+            const report = (await health.json().catch(() => null)) as { legacyContextRevision?: unknown } | null;
+            if (
+                activePlaybackKey !== playbackKey ||
+                JSON.stringify(readStremioPlaybackContext(data)) !== JSON.stringify(context)
+            ) {
+                return;
+            }
+            if (typeof report?.legacyContextRevision === "string") legacyContextRevision = report.legacyContextRevision;
+        }
         const pathHash = meta.pathHash ?? (data.path && createHash("sha256").update(data.path.trim()).digest("hex"));
 
         const requestBody = {
@@ -161,6 +175,7 @@ export async function checkAndTriggerAutoFetch(data: MpvData): Promise<void> {
             videoId,
             episodesInSeason: meta.episodesInSeason,
             ...(meta.sessionId ? { sessionId: meta.sessionId } : {}),
+            ...(legacyContextRevision ? { legacyContextRevision } : {}),
             ...(data.mpvPid && pathHash ? { mpvPid: data.mpvPid, pathHash } : {}),
             extraEpisodes,
             ...(Array.isArray(sharedConfig.providers) ? { providers: sharedConfig.providers } : {}),

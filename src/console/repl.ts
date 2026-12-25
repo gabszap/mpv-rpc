@@ -139,6 +139,15 @@ export class ConsoleRepl extends EventEmitter {
                 case "reload":
                     this.handleReload(args);
                     break;
+                case "resume": {
+                    const match = /^(\d+) (stremio|local|start)$/i.exec(args);
+                    if (match && Number.isSafeInteger(Number(match[1]))) {
+                        this.emit("resumeChoice", Number(match[1]), match[2].toLowerCase());
+                    } else {
+                        console.log("Usage: resume <id> stremio|local|start");
+                    }
+                    break;
+                }
                 default:
                     console.log(`[Error] Unknown command: ${command}. Type 'help' for available commands.`);
             }
@@ -325,6 +334,7 @@ export class ConsoleRepl extends EventEmitter {
         console.log("  clear-series (cs)          Remove the series name override");
         console.log("  clear-all (ca)             Remove all overrides");
         console.log("  status (st)                Show current state and active overrides");
+        console.log("  resume <id> <choice>       Choose stremio, local or start for a Stremio resume offer");
         console.log("  help (?)                   Show this message");
         console.log("  reload                      Re-read .env and apply config changes live");
         console.log("                              (reconnects services, restarts loop if needed)\n");

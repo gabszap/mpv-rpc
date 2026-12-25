@@ -16,7 +16,8 @@ export const STREAM_FETCH_CONCURRENCY = 3;
  * URL of the stream list for one episode. Kitsu ids address an episode directly;
  * other ids (IMDb) use season and episode.
  */
-export function buildStreamUrl(baseUrl, id, season, episode) {
+export function buildStreamUrl(baseUrl, id, season, episode, videoId) {
+    if (videoId) return `${baseUrl}/stream/series/${videoId}.json`;
     if (id.startsWith("kitsu:")) {
         return `${baseUrl}/stream/series/${id}:${episode}.json`;
     }

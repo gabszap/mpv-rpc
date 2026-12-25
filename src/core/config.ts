@@ -7,6 +7,8 @@ import * as dotenv from "dotenv";
 
 export const METADATA_PROVIDERS = ["jikan", "anilist", "kitsu", "tvdb"] as const;
 export type MetadataProvider = (typeof METADATA_PROVIDERS)[number];
+export type StremioLibraryCreation = "off" | "continue-watching" | "add-to-library";
+export type StremioResumeMode = boolean | "ask" | "always";
 
 const envPath = path.join(process.cwd(), ".env");
 const dotenvResult = dotenv.config({ path: envPath });
@@ -28,6 +30,16 @@ function getEnv(key: string, fallback: string): string {
 function getEnvBool(key: string, fallback: boolean): boolean {
     const val = getEnv(key, String(fallback));
     return val === "true" || val === "1";
+}
+
+function getStremioLibraryCreation(): StremioLibraryCreation {
+    const mode = getEnv("STREMIO_LIBRARY_CREATION", "off").trim().toLowerCase();
+    return mode === "continue-watching" || mode === "add-to-library" ? mode : "off";
+}
+
+function getStremioResumeMode(): StremioResumeMode {
+    const mode = getEnv("STREMIO_RESUME", "never").trim().toLowerCase();
+    return mode === "ask" || mode === "always" ? mode : mode === "true" || mode === "1";
 }
 
 function isMetadataProvider(value: string): value is MetadataProvider {
@@ -136,6 +148,9 @@ export const config = {
     // Stremio sync settings
     stremio: {
         enabled: getEnvBool("STREMIO_SYNC", false),
+        resume: getStremioResumeMode(),
+        history: getEnvBool("STREMIO_HISTORY", false),
+        libraryCreation: getStremioLibraryCreation(),
         syncThreshold: Math.max(1, Math.min(100, parseInt(getEnv("STREMIO_SYNC_THRESHOLD", "85"), 10) || 85)),
         progressIntervalMs: Math.max(30000, parseInt(getEnv("STREMIO_PROGRESS_INTERVAL_MS", "90000"), 10) || 90000),
     },
@@ -348,6 +363,24 @@ export function reloadConfig(): string[] {
     if (config.stremio.enabled !== newStremioEnabled) {
         changes.push(`STREMIO_SYNC: ${config.stremio.enabled} -> ${newStremioEnabled}`);
         config.stremio.enabled = newStremioEnabled;
+    }
+
+    const newStremioResume = getStremioResumeMode();
+    if (config.stremio.resume !== newStremioResume) {
+        changes.push(`STREMIO_RESUME: ${config.stremio.resume} -> ${newStremioResume}`);
+        config.stremio.resume = newStremioResume;
+    }
+
+    const libraryCreation = getStremioLibraryCreation();
+    if (config.stremio.libraryCreation !== libraryCreation) {
+        changes.push(`STREMIO_LIBRARY_CREATION: ${config.stremio.libraryCreation} -> ${libraryCreation}`);
+        config.stremio.libraryCreation = libraryCreation;
+    }
+
+    const newStremioHistory = getEnvBool("STREMIO_HISTORY", false);
+    if (config.stremio.history !== newStremioHistory) {
+        changes.push(`STREMIO_HISTORY: ${config.stremio.history} -> ${newStremioHistory}`);
+        config.stremio.history = newStremioHistory;
     }
 
     const newStremioThreshold = Math.max(1, Math.min(100, parseInt(getEnv("STREMIO_SYNC_THRESHOLD", "85"), 10) || 85));

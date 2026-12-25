@@ -223,6 +223,10 @@ The userscript includes a settings modal (“MPV Bridge Settings”) that lets y
 - Extra episodes count (only in batch mode)
 - Keyboard shortcut (default `v`)
 
+Under **Episodes to queue**, choose **Next unwatched episodes** to apply the active Stremio profile's watched history to the initial MPV playlist and AutoFetch. The episode you choose always opens first, and items already queued keep their order. The setting takes effect the next time you open an episode. **Next episodes in order** is the default.
+
+IMDb series use their Cinemeta catalog. For series and anime with addon-specific IDs, the bridge checks the metadata addons installed in the active Stremio profile over HTTPS. It uses the Stremio watched order and keeps the exact episode IDs, including Kitsu and MAL entries that use IMDb video IDs. If the catalog or watched history is ambiguous, unavailable or inconsistent, the bridge queues episodes in order.
+
 #### Userscript bridge URL (port mismatch)
 
 Currently, the bridge URL is a constant in the userscript:
@@ -319,10 +323,28 @@ For playback diagnostics, record the session ID, library item ID, video ID and t
 
 Stremio Sync reads the library before updating it and preserves the remote watched field when a catalog change prevents a reliable mapping. A simultaneous write from another Stremio client can still race that update.
 
+Set `STREMIO_SYNC=true` in the RPC's `.env` and choose a `STREMIO_RESUME` mode.
+
+- `ask` shows the saved Stremio position and the opening MPV position in the RPC console for 30 seconds. Enter `resume <id> stremio`, `resume <id> local` or `resume <id> start` with the ID shown. MPV keeps playing while you decide and stays where it is if you keep local playback or let the offer expire. Starting over applies to this opening. Once enough progress has accumulated to sync, it can replace the old position if the Stremio item still matches what was offered.
+- `always` automatically prefers a verified Stremio position on opening, including when MPV has loaded a local watch-later position. The legacy `true` or `1` setting keeps an MPV position that has already advanced.
+- `never` or `false` disables the resume feature. This is the default.
+
+Resume applies to the selected item with a matching video ID and duration for the active profile. Playlist items opened by advancing the queue start normally. A manual seek, item change or profile change invalidates a pending choice. If the remote read fails, MPV keeps playing from its local position. Movies require a bridge client that provides their Stremio context.
+
+Set `STREMIO_HISTORY=true` with `STREMIO_SYNC=true` to reconcile the active profile's history. The RPC reads the current library item at opening or episode changes and before preparing an update. If another client changes the video's saved position during the bridge session, MPV keeps playing locally and the RPC preserves the remote position until you reopen the title. Each watched mark uses the latest verified episode history, including any unmark observed during the session. Concurrent edits can still race the final read and write because the public Stremio client sends a whole item without an expected version. [Stremio datastore request](https://stremio.github.io/stremio-core/src/stremio_core/types/api/request.rs.html#626-672)
+
+`STREMIO_LIBRARY_CREATION` controls how Stremio Sync handles a title missing from the active profile. `off` is the default and updates existing records only. `continue-watching` creates a temporary record outside the saved library. `add-to-library` adds the title to the saved library. Creation requires useful playback progress through the bridge, a verified IMDb item and matching Cinemeta metadata. Manually removed items are preserved.
+
 Stremio Sync verifies that the key from the active Stremio Web profile belongs to the profile that opened the item. After updating the bridge and userscript, reopen the item to bind the profile. A monitored browser tab revokes its playback authorization when the profile changes or signs out. Local playback and AutoFetch can continue while library sync is unavailable.
+
+On a normal exit or an OS shutdown signal, the RPC gives the Stremio queue up to four seconds to finish. If the network stalls, it cancels the active request and reports that the last update could not be confirmed.
+
+For a title or episode mismatch, open `http://127.0.0.1:9632/diagnostics` while the item is open in MPV. The report gives the bridge and userscript versions, playback protocol, selected item IDs, authorization state, title source and an ID for matching the logs. The RPC prints its own version on startup. With `DEBUG=true`, `.anime_cache/stremio_sync_log.txt` reports the verified identity and title source with the same diagnostic ID. Use the installed Stremio Web version from its About screen when reporting compatibility issues.
 
 > [!IMPORTANT]
 > If you’re looking for playback tracking and integrations (Discord/metadata/MAL), that belongs in the MPV-RPC app, not in this bridge.
+
+To remove mismatched titles saved by an older bridge, start the bridge and select **MPV Bridge Settings → Advanced → Clear legacy playback data**. This clears old title and AutoFetch associations from the local config while preserving the active session, settings, credentials, and Stremio library progress. Reopen the affected episode to build fresh playback data.
 
 <a id="en-faq"></a>
 ### FAQ + limitations
@@ -580,6 +602,10 @@ O userscript tem um modal (“MPV Bridge Settings”) com:
 - Quantidade de episódios extras (apenas no modo batch)
 - Atalho de teclado (padrão `v`)
 
+Em **Episodes to queue**, selecione **Next unwatched episodes** para usar o histórico do perfil ativo do Stremio na fila inicial do MPV e no AutoFetch. O episódio escolhido sempre abre primeiro e os itens já enfileirados mantêm sua ordem. A preferência vale na próxima abertura. **Next episodes in order** é o padrão.
+
+Séries com ID IMDb usam o catálogo do Cinemeta. Para séries e animes com IDs próprios, o bridge consulta por HTTPS os addons de metadados instalados no perfil ativo. Ele usa a ordem de assistidos do Stremio e preserva os IDs exatos dos episódios, incluindo Kitsu e entradas MAL com episódios IMDb. Quando o catálogo ou o histórico fica indisponível, ambíguo ou inconsistente, a fila segue em ordem sequencial.
+
 #### URL do bridge no userscript (mismatch de porta)
 
 No momento, a URL do servidor é uma constante no userscript:
@@ -676,10 +702,28 @@ Para diagnosticar a reprodução, anote o ID da sessão, o ID do item da bibliot
 
 O Stremio Sync consulta a biblioteca antes de gravar e preserva o campo de assistidos quando uma mudança no catálogo impede mapear os episódios com segurança. Uma gravação simultânea de outro cliente Stremio ainda pode concorrer com essa atualização.
 
+Defina `STREMIO_SYNC=true` no `.env` do RPC e escolha um modo para `STREMIO_RESUME`.
+
+- `ask` mostra por 30 segundos as posições salvas no Stremio e na abertura do MPV. No console do RPC, use `resume <id> stremio`, `resume <id> local` ou `resume <id> start` com o ID exibido. O MPV continua tocando enquanto você decide e mantém a reprodução se você escolher a posição local ou se a oferta expirar. Começar do zero vale para aquela abertura. Quando houver progresso suficiente para sincronizar, ele poderá substituir a posição antiga se o item no Stremio ainda corresponder ao estado apresentado.
+- `always` prioriza a posição verificada do Stremio ao abrir, mesmo se o MPV tiver carregado uma posição local com o watch-later. A configuração anterior, `true` ou `1`, preserva a posição local se o MPV já tiver avançado.
+- `never` ou `false` desativa a retomada. Esse é o padrão.
+
+A retomada vale para o item selecionado, com ID de vídeo e duração compatíveis no perfil ativo. Os próximos itens da fila começam normalmente. Fazer um seek manual ou trocar de item ou perfil invalida a escolha pendente. Se a leitura remota falhar, o MPV continua da posição local. Filmes exigem um cliente do bridge que forneça seu contexto no Stremio.
+
+Defina `STREMIO_HISTORY=true` junto com `STREMIO_SYNC=true` para conciliar o histórico do perfil ativo. O RPC consulta o item atual ao abrir, ao trocar de episódio e antes de preparar uma gravação. Se outro cliente mudar a posição salva durante a sessão do bridge, o MPV continua tocando localmente e o RPC preserva a posição remota até você reabrir o título. Cada marcação usa o histórico de episódios verificado mais recente, incluindo desmarcações observadas durante a sessão. Alterações simultâneas ainda podem ocorrer entre a leitura e a gravação, pois o cliente público do Stremio envia o item inteiro sem uma versão esperada. [Requisição ao datastore do Stremio](https://stremio.github.io/stremio-core/src/stremio_core/types/api/request.rs.html#626-672)
+
+`STREMIO_LIBRARY_CREATION` define como o Sync trata títulos ausentes no perfil ativo. `off` é o padrão e atualiza apenas os registros existentes. `continue-watching` cria um registro temporário fora da biblioteca. `add-to-library` inclui o título na biblioteca. A criação exige progresso útil pelo bridge, ID IMDb verificado e metadados correspondentes no Cinemeta. Itens removidos manualmente são preservados.
+
 O Stremio Sync verifica se a chave do perfil ativo do Stremio Web corresponde ao perfil que abriu o item. Depois de atualizar o bridge e o userscript, abra o item novamente para vincular o perfil. A aba monitorada revoga a autorização da reprodução ao detectar troca de perfil ou logout. A reprodução local e o AutoFetch continuam disponíveis quando a sincronização da biblioteca estiver suspensa.
+
+No encerramento normal ou por sinal do sistema, o RPC dá até quatro segundos para a fila do Stremio terminar. Se a rede travar, o RPC cancela a requisição ativa e informa que a última gravação ficou sem confirmação.
+
+Se o título ou episódio divergir, abra `http://127.0.0.1:9632/diagnostics` enquanto o item estiver no MPV. O relatório mostra as versões do bridge e do userscript, o protocolo, os IDs do item selecionado, o estado da autorização, a origem do título e um ID para cruzar os logs. O RPC exibe a própria versão ao iniciar. Com `DEBUG=true`, `.anime_cache/stremio_sync_log.txt` registra a identidade verificada e a origem do título com o mesmo ID de diagnóstico. Use a versão da tela Sobre do Stremio Web ao reportar incompatibilidades.
 
 > [!IMPORTANT]
 > Se você busca acompanhamento da reprodução e integrações (Discord/metadados/MAL), isso deve ficar no app MPV-RPC, não neste bridge.
+
+Para limpar títulos incorretos gravados por versões antigas, inicie o bridge e abra **MPV Bridge Settings → Advanced → Clear legacy playback data**. A ação remove as associações antigas de títulos e do AutoFetch da configuração local, preservando a sessão ativa, as configurações, as credenciais e o histórico no Stremio. Abra o episódio afetado novamente para recriar os dados de reprodução.
 
 <a id="pt-faq"></a>
 ### FAQ + limitações

@@ -59,7 +59,10 @@ function isCommitRelevant(changedFiles, releaseScope, bridgePathPrefix) {
         return changedFiles.some((filePath) => filePath.startsWith(bridgePathPrefix));
     }
 
-    return changedFiles.some((filePath) => !filePath.startsWith(bridgePathPrefix));
+    const rpcSharedModule = /^shared\/stremio-(?:watched|metadata|protocol)\.(?:js|d\.ts)$/;
+    return changedFiles.some((filePath) =>
+        !filePath.startsWith(bridgePathPrefix) || rpcSharedModule.test(filePath.slice(bridgePathPrefix.length)),
+    );
 }
 
 function getScopedCommits(pluginConfig, context) {

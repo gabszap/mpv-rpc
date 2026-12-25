@@ -139,6 +139,8 @@ export interface MpvData {
     filename: string;
     path?: string;
     mpvPid?: number;
+    mpvPlaybackRevision?: number;
+    mpvSeeking?: boolean;
     pause: boolean;
     percent_pos: number;
     time_pos: number;
@@ -215,7 +217,8 @@ export async function resolveRuntimeEpisodeTitle({
 let socket: net.Socket | null = null;
 let requestId = 1;
 let isConnected = false;
-const pendingRequests: Map<number, (data: any) => void> = new Map();
+let playbackRevision = 0;
+const pendingRequests: Map<number, (data: any, error: unknown) => void> = new Map();
 let dataBuffer = "";
 let lastConnectionAttempt = 0;
 const CONNECTION_COOLDOWN = 5000; // 5 seconds between connection attempts
@@ -242,6 +245,7 @@ export async function connect(): Promise<boolean> {
 
         socket.on("connect", () => {
             console.log("[MPV] Connected to MPV");
+            playbackRevision++;
             isConnected = true;
             resolve(true);
         });
@@ -257,12 +261,15 @@ export async function connect(): Promise<boolean> {
                 if (!line.trim()) continue;
                 try {
                     const response = JSON.parse(line);
+                    if (response.event === "seek" || response.event === "start-file" || response.event === "end-file") {
+                        playbackRevision++;
+                    }
                     const id = response.request_id;
                     if (id && pendingRequests.has(id)) {
                         const callback = pendingRequests.get(id);
                         pendingRequests.delete(id);
                         if (callback) {
-                            callback(response.data);
+                            callback(response.data, response.error);
                         }
                     }
                 } catch (_e) {
@@ -303,16 +310,66 @@ export function getConnectionStatus(): boolean {
     return isConnected;
 }
 
+export function isMpvPlaybackRevisionCurrent(revision: number): boolean {
+    return isConnected && revision === playbackRevision;
+}
+
 export async function isMpvPlaybackCurrent(data: Pick<MpvData, "mpvPid" | "path">): Promise<boolean> {
     if (!data.mpvPid || !data.path || !isConnected) return false;
     const [pid, currentPath] = await Promise.all([getProperty("pid"), getProperty("path")]);
     return pid === data.mpvPid && currentPath === data.path;
 }
 
+export async function seekStremioResumePosition(
+    data: MpvData,
+    seconds: number,
+    isAuthorized: () => boolean,
+    mode: "initial-forward" | "opening-choice" = "initial-forward",
+): Promise<boolean> {
+    if (
+        !Number.isFinite(seconds) ||
+        seconds < 0 ||
+        !data.mpvPid ||
+        !data.path ||
+        data.mpvPlaybackRevision === undefined ||
+        !isMpvPlaybackRevisionCurrent(data.mpvPlaybackRevision)
+    )
+        return false;
+    const [pid, currentPath, playlistPos, time, duration, seeking] = await Promise.all([
+        getProperty("pid"),
+        getProperty("path"),
+        getProperty("playlist-pos"),
+        getProperty("time-pos"),
+        getProperty("duration"),
+        getProperty("seeking"),
+    ]);
+    if (
+        pid !== data.mpvPid ||
+        currentPath !== data.path ||
+        playlistPos !== data.playlistPos ||
+        typeof time !== "number" ||
+        !Number.isFinite(time) ||
+        time < 0 ||
+        (mode === "initial-forward" && (time >= 5 || time >= seconds)) ||
+        typeof duration !== "number" ||
+        !Number.isFinite(duration) ||
+        Math.abs(duration - data.duration) > 0.5 ||
+        seconds >= duration ||
+        seeking !== false ||
+        data.mpvPlaybackRevision !== playbackRevision ||
+        !isAuthorized()
+    ) {
+        return false;
+    }
+    if ((await sendCommand(["seek", seconds, "absolute+exact"], true)) !== true) return false;
+    if (data.mpvPlaybackRevision === playbackRevision) playbackRevision++;
+    return true;
+}
+
 /**
  * Send a command to MPV and get response
  */
-function sendCommand(command: (string | number)[]): Promise<any> {
+function sendCommand(command: (string | number)[], expectSuccess = false): Promise<any> {
     return new Promise((resolve, reject) => {
         if (!socket || !isConnected) {
             reject(new Error("Not connected to MPV"));
@@ -322,7 +379,7 @@ function sendCommand(command: (string | number)[]): Promise<any> {
         const id = requestId++;
         const msg = `${JSON.stringify({ command, request_id: id })}\n`;
 
-        pendingRequests.set(id, resolve);
+        pendingRequests.set(id, (data, error) => resolve(expectSuccess ? error === "success" : data));
 
         // Timeout after 2 seconds
         setTimeout(() => {
@@ -574,7 +631,7 @@ export async function resolveMediaMetadata(input: {
 /**
  * Get all MPV data needed for Discord presence
  */
-export async function getMpvData(): Promise<MpvData | null> {
+export async function getMpvData(onParsedPlayback?: (data: MpvData) => void): Promise<MpvData | null> {
     if (!isConnected) {
         const connected = await connect();
         if (!connected) return null;
@@ -678,16 +735,20 @@ export async function getMpvData(): Promise<MpvData | null> {
         // Parse the target string
         const parsed = await parseFilename(parseTarget);
 
+        const mpvPlaybackRevision = playbackRevision;
         // Get other properties in parallel
-        const [pause, percent_pos, time_pos, duration, artist, playlistPos, playlistCount] = await Promise.all([
-            getProperty("pause"),
-            getProperty("percent-pos"),
-            getProperty("time-pos"),
-            getProperty("duration"),
-            getProperty("metadata/by-key/Artist"),
-            getProperty("playlist-pos"),
-            getProperty("playlist-count"),
-        ]);
+        const [pause, percent_pos, time_pos, duration, artist, playlistPos, playlistCount, seeking] = await Promise.all(
+            [
+                getProperty("pause"),
+                getProperty("percent-pos"),
+                getProperty("time-pos"),
+                getProperty("duration"),
+                getProperty("metadata/by-key/Artist"),
+                getProperty("playlist-pos"),
+                getProperty("playlist-count"),
+                getProperty("seeking"),
+            ],
+        );
         // Unavailable IPC properties are not evidence of a file change or resume.
         if (
             typeof currentPath !== "string" ||
@@ -704,6 +765,36 @@ export async function getMpvData(): Promise<MpvData | null> {
             !Number.isFinite(time_pos)
         )
             return null;
+
+        const parsedPlayback: MpvData = {
+            media_title: parsed.full_title,
+            series_title: parsed.series_title,
+            season: parsed.season,
+            episode: parsed.episode,
+            episode_title: parsed.episode_title,
+            filename,
+            path: currentPath,
+            ...(Number.isSafeInteger(mpvPid) ? { mpvPid } : {}),
+            mpvPlaybackRevision,
+            ...(typeof seeking === "boolean" ? { mpvSeeking: seeking } : {}),
+            pause,
+            percent_pos,
+            time_pos,
+            duration: typeof duration === "number" ? duration : 0,
+            artist: typeof artist === "string" ? artist : "N/A",
+            cover_image: null,
+            mal_id: null,
+            total_episodes: null,
+            adjusted_episode: null,
+            playlistPos,
+            playlistCount,
+            parsed_has_episode:
+                parsed.episode !== null ||
+                parsed.season !== null ||
+                hasEpisodeMarker(filename) ||
+                /(?:\b(?:episode|ep)\s*\d|\s-\s*\d{1,3}(?:\D|$))/i.test(filename),
+        };
+        onParsedPlayback?.(parsedPlayback);
 
         // Check for manual series name override (rename command)
         const renameOverride = checkSeriesNameOverride(filename);
@@ -757,34 +848,17 @@ export async function getMpvData(): Promise<MpvData | null> {
         const kitsuId = metadata.animeIds?.kitsu;
 
         const mpvData: MpvData = {
-            media_title: parsed.full_title,
+            ...parsedPlayback,
             series_title: seriesTitle,
-            season: parsed.season,
-            episode: parsed.episode,
             episode_title: episodeTitle,
-            filename: filename,
-            path: typeof currentPath === "string" ? currentPath : undefined,
-            ...(Number.isSafeInteger(mpvPid) ? { mpvPid } : {}),
-            pause: pause === true,
-            percent_pos: typeof percent_pos === "number" ? percent_pos : 0,
-            time_pos: typeof time_pos === "number" ? time_pos : 0,
-            duration: typeof duration === "number" ? duration : 0,
-            artist: typeof artist === "string" ? artist : "N/A",
             cover_image: coverImage,
             mal_id: malId,
             ...(kitsuId && /^\d+$/.test(kitsuId) ? { kitsu_id: Number(kitsuId) } : {}),
             total_episodes: totalEpisodes,
             adjusted_episode: adjustedEpisode,
-            playlistPos: typeof playlistPos === "number" ? playlistPos : 0,
-            playlistCount: typeof playlistCount === "number" ? playlistCount : 0,
             ...(metadata.mediaKind ? { media_kind: metadata.mediaKind } : {}),
             ...(metadata.tmdbId ? { tmdb_id: metadata.tmdbId } : {}),
             ...(metadata.animeIds ? { anime_ids: metadata.animeIds } : {}),
-            parsed_has_episode:
-                parsed.episode !== null ||
-                parsed.season !== null ||
-                hasEpisodeMarker(filename) ||
-                /(?:\b(?:episode|ep)\s*\d|\s-\s*\d{1,3}(?:\D|$))/i.test(filename),
             ...(typeof metadata.year === "number" ? { year: metadata.year } : {}),
         };
         // A TMDb title can be translated, so it is not compared with the Stremio name again;

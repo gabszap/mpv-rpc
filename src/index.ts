@@ -4,6 +4,7 @@
  * Connects MPV Media Player directly to Discord Rich Presence
  */
 
+import { STREMIO_PLAYBACK_PROTOCOL } from "../stremio-mpv-bridge/shared/stremio-protocol";
 import { ConsoleRepl, createEpisodeContext } from "./console";
 import { getAnimeCacheFilePath, getProviderName, reloadProvider } from "./core/anime";
 import { checkAndTriggerAutoFetch } from "./core/auto-fetch";
@@ -15,7 +16,14 @@ import * as mpv from "./integrations/mpv";
 import { authorize, getUsername, isAuthenticated, syncEpisodeDetailed } from "./mal-sync/sync";
 import { authorize as simklAuthorize, isAuthenticated as simklIsAuthenticated } from "./simkl-sync/auth";
 import { flushSimklPlayback, reloadSimklPlayback, stopSimklPlayback, updateSimklPlayback } from "./simkl-sync/sync";
-import { flushStremioPlayback, stopStremioPlayback, updateStremioPlayback } from "./stremio-sync/playback";
+import {
+    chooseStremioResume,
+    flushStremioPlayback,
+    prepareStremioResume,
+    type StremioResumeChoice,
+    stopStremioPlayback,
+    updateStremioPlayback,
+} from "./stremio-sync/playback";
 import { getUser } from "./trakt-sync/api";
 import { authorize as traktAuthorize, isAuthenticated as traktIsAuthenticated } from "./trakt-sync/auth";
 import { stopCurrentScrobble, tryScrobble } from "./trakt-sync/sync";
@@ -28,6 +36,8 @@ let isUpdating = false; // Mutex to prevent parallel updates
 let lastMalDiagnosticKey: string | null = null; // Avoid repeating MAL diagnostic logs
 let lastMalSyncSuccessKey: string | null = null; // Avoid repeated MAL success logs
 let stopPromise: Promise<void> | null = null;
+const SHUTDOWN_DEADLINE_MS = 6_000;
+const { version: rpcVersion } = require("../package.json") as { version: string };
 
 async function clearPlaybackSession(reason: "disconnect" | "no-media"): Promise<void> {
     if (reason === "no-media" || !mpv.getConnectionStatus()) {
@@ -143,7 +153,9 @@ async function update(): Promise<void> {
     isUpdating = true;
     try {
         // Get data from MPV
-        const data = await mpv.getMpvData();
+        const data = await mpv.getMpvData((playback) => {
+            if (_isRunning) prepareStremioResume(playback);
+        });
         if (!_isRunning) return;
 
         if (!data) {
@@ -290,6 +302,7 @@ async function start(): Promise<void> {
 
     // Filename parser
     console.log("[Main] Parser: PTT (native TypeScript)");
+    console.log(`[Main] RPC ${rpcVersion} | Stremio playback protocol ${STREMIO_PLAYBACK_PROTOCOL}`);
 
     // Show metadata provider
     console.log(`[Main] Metadata provider: ${getProviderName()}`);
@@ -386,6 +399,11 @@ async function start(): Promise<void> {
     consoleRepl.on("exit", () => {
         stop();
     });
+    consoleRepl.on("resumeChoice", async (id: number, choice: StremioResumeChoice) => {
+        if (!(await chooseStremioResume(id, choice))) {
+            console.log("[Stremio] Resume choice is no longer available for this opening");
+        }
+    });
     consoleRepl.on("reload", async (arg: string) => {
         // Wait for any in-progress update to finish before reloading
         while (isUpdating) {
@@ -431,36 +449,33 @@ async function stopOnce(): Promise<void> {
         updateInterval = null;
     }
     stopSimklPlayback("shutdown");
-    await Promise.all([flushSimklPlayback(), flushStremioPlayback()]);
-
-    // Stop Trakt scrobble on shutdown
-    if (config.trakt.enabled && traktIsAuthenticated()) {
-        try {
-            await stopCurrentScrobble();
-        } catch (e) {
-            console.error("[Trakt] Error stopping scrobble on shutdown:", e);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<void>((resolve) => {
+        timer = setTimeout(() => {
+            console.error("[Main] Shutdown deadline reached while waiting for cleanup");
+            resolve();
+        }, SHUTDOWN_DEADLINE_MS);
+    });
+    const cleanup = Promise.allSettled([
+        flushSimklPlayback(),
+        flushStremioPlayback(),
+        config.trakt.enabled && traktIsAuthenticated() ? stopCurrentScrobble() : undefined,
+        config.settings.discordRpc ? discord.disconnect() : undefined,
+        mpv.clearForcedTitle(),
+    ]);
+    try {
+        const results = await Promise.race([cleanup, deadline]);
+        for (const result of results ?? []) {
+            if (result.status === "rejected") console.error("[Main] Cleanup failed");
         }
-    }
-
-    if (updateInterval) {
-        clearInterval(updateInterval);
-        updateInterval = null;
-    }
-
-    if (consoleRepl) {
-        consoleRepl.close();
+    } finally {
+        clearTimeout(timer);
+        consoleRepl?.close();
         consoleRepl = null;
+        mpv.disconnect();
+        console.log("[Main] Goodbye!");
+        process.exit(0);
     }
-
-    if (config.settings.discordRpc) {
-        await discord.disconnect();
-    }
-    // Clear forced title before disconnecting so MPV returns to normal titles
-    await mpv.clearForcedTitle();
-    mpv.disconnect();
-
-    console.log("[Main] Goodbye!");
-    process.exit(0);
 }
 
 // Handle graceful shutdown

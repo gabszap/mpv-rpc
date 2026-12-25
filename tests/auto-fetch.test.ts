@@ -140,6 +140,29 @@ describe("checkAndTriggerAutoFetch — single-flight guard", () => {
         vi.restoreAllMocks();
     });
 
+    it("drops a legacy context cleared while the bridge health check is pending", async () => {
+        fetchMock.mockImplementationOnce(async () => {
+            readFileSyncMock.mockReturnValue(JSON.stringify({ providers: ENABLED_PROVIDERS }));
+            return mockJsonResponse({ status: "ok", legacyContextRevision: "new-revision" });
+        });
+        const { checkAndTriggerAutoFetch } = await importAutoFetchModule();
+
+        await checkAndTriggerAutoFetch(makeMpvData());
+
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("sends the revision reported by the bridge with a legacy AutoFetch request", async () => {
+        fetchMock.mockResolvedValueOnce(mockJsonResponse({ status: "ok", legacyContextRevision: "current-revision" }));
+        const { checkAndTriggerAutoFetch } = await importAutoFetchModule();
+
+        await checkAndTriggerAutoFetch(makeMpvData());
+
+        expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toMatchObject({
+            legacyContextRevision: "current-revision",
+        });
+    });
+
     it("calls fetch exactly once for the happy path", async () => {
         const { checkAndTriggerAutoFetch } = await importAutoFetchModule();
         await checkAndTriggerAutoFetch(makeMpvData());
@@ -611,18 +634,16 @@ describe("checkAndTriggerAutoFetch — single-flight guard", () => {
     });
 
     it("skips a second concurrent tick that hits the same episode identity", async () => {
-        // Make the auto-fetch POST slow so the second call observes the in-flight Set.
-        let releasePost: (() => void) | null = null;
+        const postStarted = Promise.withResolvers<void>();
+        const releasePost = Promise.withResolvers<void>();
         const slowFetch = vi.fn(async (input: RequestInfo | URL) => {
             const url = typeof input === "string" ? input : input.toString();
             if (url.endsWith("/health")) {
                 return mockJsonResponse({ status: "ok" });
             }
             if (url.endsWith("/auto-fetch")) {
-                // Block until the test releases the response.
-                await new Promise<void>((resolve) => {
-                    releasePost = resolve;
-                });
+                postStarted.resolve();
+                await releasePost.promise;
                 return mockJsonResponse({ success: true, added: 2 });
             }
             return mockJsonResponse({}, 404);
@@ -632,19 +653,19 @@ describe("checkAndTriggerAutoFetch — single-flight guard", () => {
         const { checkAndTriggerAutoFetch } = await importAutoFetchModule();
         const data = makeMpvData();
 
-        // Fire two concurrent ticks. The first should mark in-flight and
-        // the second should bail out at the in-flight guard.
         const first = checkAndTriggerAutoFetch(data);
-        // Yield so the first call's `autoFetchInFlight.add(currentKey)` runs
-        // before the second call hits the in-flight check.
-        await Promise.resolve();
-        const second = checkAndTriggerAutoFetch(data);
-
-        // Second call should have returned without waiting for the slow POST.
-        // Release the POST so the first call can finish.
-        if (releasePost) releasePost();
-
-        await Promise.all([first, second]);
+        try {
+            await Promise.race([
+                postStarted.promise,
+                first.then(() => {
+                    throw new Error("Expected the first AutoFetch POST to be pending");
+                }),
+            ]);
+            await checkAndTriggerAutoFetch(data);
+        } finally {
+            releasePost.resolve();
+        }
+        await first;
 
         // health + auto-fetch = 2 calls (only the first tick reaches the POST).
         const autoFetchCalls = slowFetch.mock.calls.filter(([u]) => {
