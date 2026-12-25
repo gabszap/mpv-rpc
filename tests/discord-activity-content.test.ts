@@ -1,10 +1,13 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { setActivityMock } = vi.hoisted(() => ({ setActivityMock: vi.fn() }));
+const { clearActivityMock, setActivityMock } = vi.hoisted(() => ({
+    clearActivityMock: vi.fn(),
+    setActivityMock: vi.fn(),
+}));
 
 vi.mock("@xhayper/discord-rpc", () => {
     class Client {
-        user = { username: "tester", setActivity: setActivityMock, clearActivity: vi.fn() };
+        user = { username: "tester", setActivity: setActivityMock, clearActivity: clearActivityMock };
         private handlers: Record<string, () => void> = {};
         on(event: string, cb: () => void): void {
             this.handlers[event] = cb;
@@ -18,7 +21,7 @@ vi.mock("@xhayper/discord-rpc", () => {
 });
 
 import { config } from "../src/core/config";
-import { buildActivityContent, connect, setActivity } from "../src/integrations/discord";
+import { buildActivityContent, clearActivity, connect, disconnect, setActivity } from "../src/integrations/discord";
 import type { MpvData } from "../src/integrations/mpv";
 
 const MPV_ICON = "https://i.imgur.com/gGwczqt.png";
@@ -229,8 +232,10 @@ describe("buildActivityContent keeps the anime and series status unchanged", () 
 });
 
 describe("setActivity", () => {
-    it("sends the built content with timestamps and play icons", async () => {
+    beforeEach(async () => {
         vi.spyOn(console, "log").mockImplementation(() => undefined);
+        vi.spyOn(console, "error").mockImplementation(() => undefined);
+        await disconnect();
         await connect();
         Object.assign(config.settings, {
             showTitleAsPresence: true,
@@ -238,8 +243,15 @@ describe("setActivity", () => {
             privacyMode: false,
             hideIdling: false,
         });
-        setActivityMock.mockClear();
+        setActivityMock.mockReset();
+        clearActivityMock.mockReset();
+    });
 
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it("sends the built content with timestamps and play icons", async () => {
         await setActivity(base);
 
         const payload = setActivityMock.mock.calls[0][0];
@@ -247,6 +259,107 @@ describe("setActivity", () => {
         expect(payload.smallImageText).toBe("Watching");
         expect(typeof payload.startTimestamp).toBe("number");
         expect(typeof payload.endTimestamp).toBe("number");
+    });
+
+    it("does not resend during steady playback or minor 1-second timestamp jitter", async () => {
+        const nowSpy = vi.spyOn(Date, "now");
+        nowSpy.mockReturnValue(1_700_000_000_000);
+        await setActivity({ ...base, time_pos: 10, duration: 100 });
+
+        // Normal 1x progression 1s later
+        nowSpy.mockReturnValue(1_700_000_001_000);
+        await setActivity({ ...base, time_pos: 11, duration: 100 });
+
+        // Small IPC/clock rounding jitter (+1s drift)
+        nowSpy.mockReturnValue(1_700_000_003_200);
+        await setActivity({ ...base, time_pos: 12, duration: 100 });
+
+        expect(setActivityMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("resends when playback seeks past the timestamp drift tolerance", async () => {
+        const nowSpy = vi.spyOn(Date, "now");
+        nowSpy.mockReturnValue(1_700_000_000_000);
+        await setActivity({ ...base, time_pos: 10, duration: 100 });
+
+        // User seeks forward by 10 seconds
+        nowSpy.mockReturnValue(1_700_000_001_000);
+        await setActivity({ ...base, time_pos: 21, duration: 100 });
+
+        expect(setActivityMock).toHaveBeenCalledTimes(2);
+        expect(setActivityMock.mock.calls[1][0].startTimestamp).toBe(
+            setActivityMock.mock.calls[0][0].startTimestamp - 10,
+        );
+    });
+
+    it("resends on pause and resume transitions without spamming while paused", async () => {
+        const nowSpy = vi.spyOn(Date, "now");
+        nowSpy.mockReturnValue(1_700_000_000_000);
+        await setActivity({ ...base, pause: false, time_pos: 10 });
+
+        nowSpy.mockReturnValue(1_700_000_001_000);
+        await setActivity({ ...base, pause: true, time_pos: 11 });
+        nowSpy.mockReturnValue(1_700_000_005_000);
+        await setActivity({ ...base, pause: true, time_pos: 11 });
+
+        nowSpy.mockReturnValue(1_700_000_006_000);
+        await setActivity({ ...base, pause: false, time_pos: 11 });
+
+        expect(setActivityMock).toHaveBeenCalledTimes(3);
+        expect(setActivityMock.mock.calls[1][0].smallImageText).toBe("Paused");
+        expect(setActivityMock.mock.calls[1][0].startTimestamp).toBeUndefined();
+        expect(setActivityMock.mock.calls[2][0].smallImageText).toBe("Watching");
+        expect(typeof setActivityMock.mock.calls[2][0].startTimestamp).toBe("number");
+    });
+
+    it("resends immediately when episode or metadata changes", async () => {
+        const nowSpy = vi.spyOn(Date, "now");
+        nowSpy.mockReturnValue(1_700_000_000_000);
+        await setActivity(base);
+
+        nowSpy.mockReturnValue(1_700_000_001_000);
+        await setActivity({ ...base, episode: 6, episode_title: "Next Ep" });
+
+        expect(setActivityMock).toHaveBeenCalledTimes(2);
+        expect(setActivityMock.mock.calls[1][0].details).toBe("Next Ep");
+    });
+
+    it("resends after clearActivity or disconnect/reconnect", async () => {
+        const nowSpy = vi.spyOn(Date, "now");
+        nowSpy.mockReturnValue(1_700_000_000_000);
+        await setActivity(base);
+
+        await clearActivity();
+        await setActivity(base);
+
+        await disconnect();
+        await connect();
+        await setActivity(base);
+
+        expect(setActivityMock).toHaveBeenCalledTimes(3);
+    });
+
+    it("retries sending if the previous RPC call failed", async () => {
+        const nowSpy = vi.spyOn(Date, "now");
+        nowSpy.mockReturnValue(1_700_000_000_000);
+        setActivityMock.mockRejectedValueOnce(new Error("ipc failure"));
+
+        await setActivity(base);
+        await setActivity(base);
+
+        expect(setActivityMock).toHaveBeenCalledTimes(2);
+    });
+
+    it("deduplicates repeated idle and privacy mode payloads", async () => {
+        const idle: MpvData = { ...base, media_title: "N/A", filename: "N/A" };
+        await setActivity(idle);
+        await setActivity(idle);
+        expect(setActivityMock).toHaveBeenCalledTimes(1);
+
+        config.settings.privacyMode = true;
+        await setActivity(base);
+        await setActivity(base);
+        expect(setActivityMock).toHaveBeenCalledTimes(2);
     });
 });
 
