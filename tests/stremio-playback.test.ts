@@ -3,12 +3,25 @@ import { config } from "../src/core/config";
 import type { MpvData } from "../src/integrations/mpv";
 import type { StremioResumePoint, StremioSyncResult } from "../src/stremio-sync/sync";
 
-const { trySync, readResume, seekResume, canonicalIdentity, revisionCurrent, openingSettings } = vi.hoisted(() => ({
+const {
+    trySync,
+    readResume,
+    seekResume,
+    canonicalIdentity,
+    revisionCurrent,
+    fileRevisionCurrent,
+    readMpvState,
+    openingSettings,
+} = vi.hoisted(() => ({
     trySync: vi.fn(),
     readResume: vi.fn(),
     seekResume: vi.fn(),
     canonicalIdentity: vi.fn(() => ({ videoId: "tt123:1:1" }) as { videoId: string } | null),
     revisionCurrent: vi.fn(() => true),
+    fileRevisionCurrent: vi.fn(() => true),
+    readMpvState: vi.fn(
+        async () => null as { timePos: number; pause: boolean; playbackRevision: number; fileRevision: number } | null,
+    ),
     openingSettings: {} as { current?: { sync?: boolean; resume?: "always"; flushOnExit?: boolean } },
 }));
 
@@ -16,6 +29,8 @@ vi.mock("../src/core/config", () => ({ config: { debug: false, syncDryRun: false
 vi.mock("../src/integrations/mpv", () => ({
     isMpvPlaybackCurrent: vi.fn(),
     isMpvPlaybackRevisionCurrent: revisionCurrent,
+    isMpvFileRevisionCurrent: fileRevisionCurrent,
+    readMpvPlaybackState: readMpvState,
     seekStremioResumePosition: seekResume,
 }));
 vi.mock("../src/stremio-sync/identity", () => ({ getCanonicalStremioIdentity: canonicalIdentity }));
@@ -46,6 +61,9 @@ afterEach(() => {
     config.stremio.enabled = true;
     config.stremio.resume = false;
     openingSettings.current = undefined;
+    revisionCurrent.mockReturnValue(true);
+    fileRevisionCurrent.mockReturnValue(true);
+    readMpvState.mockResolvedValue(null);
     vi.useRealTimers();
     vi.restoreAllMocks();
 });
@@ -298,6 +316,109 @@ it("expires the console offer after a manual seek", async () => {
     expect(playback.getPendingStremioResumeOfferId()).toBeUndefined();
     expect(seekResume).not.toHaveBeenCalled();
     revisionCurrent.mockReturnValue(true);
+    await playback.flushStremioPlayback();
+});
+
+it("keeps the console offer alive after an in-place internal MPV seek (e.g. filter attach)", async () => {
+    const playback = await import("../src/stremio-sync/playback");
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-22T03:50:17.000Z"));
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    config.stremio.resume = "ask";
+    readResume.mockResolvedValueOnce({ seconds: 938 });
+    seekResume.mockResolvedValueOnce(true);
+
+    const data: MpvData = {
+        ...resumeData(1017),
+        pause: false,
+        time_pos: 0,
+        mpvPlaybackRevision: 1,
+        mpvFileRevision: 1,
+    };
+    playback.updateStremioPlayback(data);
+    await vi.advanceTimersByTimeAsync(0);
+    const id = playback.getPendingStremioResumeOfferId();
+    if (id === undefined) throw new Error("Expected active resume offer");
+
+    // 2.2s later, MPV emits an internal seek event (e.g. vf/af filter reinit) at the same timestamp
+    vi.advanceTimersByTime(2_200);
+    playback.updateStremioPlayback({ ...data, time_pos: 2.2, mpvPlaybackRevision: 2, mpvFileRevision: 1 });
+    expect(playback.getPendingStremioResumeOfferId()).toBe(id);
+
+    await expect(playback.chooseStremioResume(id, "stremio")).resolves.toBe(true);
+    expect(seekResume).toHaveBeenCalledWith(
+        expect.objectContaining({ mpvPlaybackRevision: 2 }),
+        938,
+        expect.any(Function),
+        "opening-choice",
+    );
+    await playback.flushStremioPlayback();
+});
+
+it("cancels and logs when playback jumps via a real manual seek during an offer", async () => {
+    const playback = await import("../src/stremio-sync/playback");
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-22T03:50:17.000Z"));
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    config.stremio.resume = "ask";
+    readResume.mockResolvedValueOnce({ seconds: 938 });
+
+    const data: MpvData = {
+        ...resumeData(1018),
+        pause: false,
+        time_pos: 0,
+        mpvPlaybackRevision: 1,
+        mpvFileRevision: 1,
+    };
+    playback.updateStremioPlayback(data);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(playback.getPendingStremioResumeOfferId()).toBeDefined();
+
+    // 1s later, user manually seeks forward to 30s
+    vi.advanceTimersByTime(1_000);
+    playback.updateStremioPlayback({ ...data, time_pos: 30, mpvPlaybackRevision: 2, mpvFileRevision: 1 });
+    expect(playback.getPendingStremioResumeOfferId()).toBeUndefined();
+    expect(log).toHaveBeenCalledWith("[Stremio] Resume choice cancelled after playback position changed.");
+    await playback.flushStremioPlayback();
+});
+
+it("reconciles an in-place internal seek that happens right before the user answers the offer", async () => {
+    const playback = await import("../src/stremio-sync/playback");
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-22T03:50:17.000Z"));
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    config.stremio.resume = "ask";
+    readResume.mockResolvedValueOnce({ seconds: 938 });
+    seekResume.mockResolvedValueOnce(true);
+
+    const data: MpvData = {
+        ...resumeData(1019),
+        pause: false,
+        time_pos: 0,
+        mpvPlaybackRevision: 1,
+        mpvFileRevision: 1,
+    };
+    playback.updateStremioPlayback(data);
+    await vi.advanceTimersByTimeAsync(0);
+    const id = playback.getPendingStremioResumeOfferId();
+    if (id === undefined) throw new Error("Expected active resume offer");
+
+    // Internal seek happens between poll ticks right before user presses 1
+    vi.advanceTimersByTime(2_200);
+    revisionCurrent.mockImplementation((rev?: number) => rev === 2);
+    fileRevisionCurrent.mockReturnValue(true);
+    readMpvState.mockResolvedValueOnce({ timePos: 2.2, pause: false, playbackRevision: 2, fileRevision: 1 });
+
+    await expect(playback.chooseStremioResume(id, "stremio")).resolves.toBe(true);
+    expect(seekResume).toHaveBeenCalledWith(
+        expect.objectContaining({ mpvPlaybackRevision: 2 }),
+        938,
+        expect.any(Function),
+        "opening-choice",
+    );
     await playback.flushStremioPlayback();
 });
 

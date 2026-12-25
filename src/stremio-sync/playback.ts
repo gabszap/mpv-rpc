@@ -1,9 +1,11 @@
 import { randomInt } from "node:crypto";
 import { config, type StremioResumeMode } from "../core/config";
 import {
+    isMpvFileRevisionCurrent,
     isMpvPlaybackCurrent,
     isMpvPlaybackRevisionCurrent,
     type MpvData,
+    readMpvPlaybackState,
     seekStremioResumePosition,
 } from "../integrations/mpv";
 import { getCanonicalStremioIdentity } from "./identity";
@@ -39,6 +41,7 @@ const SHUTDOWN_TIMEOUT_MS = 4_000;
 const FLUSH_TTL_MS = 120_000;
 const MAX_RESUME_OPENING_AGE_MS = 60_000;
 const RESUME_CHOICE_TIMEOUT_MS = 30_000;
+const IN_PLACE_SEEK_TOLERANCE_SECONDS = 2.5;
 let current: Playback | null = null;
 let periodic: Job | null = null;
 const flushes: Job[] = [];
@@ -59,6 +62,10 @@ type ResumeAttempt = {
     key: string;
     mode: Exclude<StremioResumeMode, false>;
     revision: number;
+    fileRevision?: number;
+    lastTimePos: number;
+    lastObservedAt: number;
+    lastPaused: boolean;
     abort: AbortController;
     offer?: { id: number; point: StremioResumePoint; timer: ReturnType<typeof setTimeout> };
     applying?: boolean;
@@ -151,11 +158,68 @@ async function applyResume(attempt: ResumeAttempt, seconds: number): Promise<boo
     }
 }
 
+function isPositionWithinNormalPlayback(
+    attempt: ResumeAttempt,
+    timePos: number,
+    pause: boolean,
+    nowMs: number,
+): boolean {
+    if (!Number.isFinite(timePos) || timePos < 0) return false;
+    const elapsedSeconds = attempt.lastPaused && pause ? 0 : Math.max(0, (nowMs - attempt.lastObservedAt) / 1000);
+    return (
+        timePos >= attempt.lastTimePos - IN_PLACE_SEEK_TOLERANCE_SECONDS &&
+        timePos <= attempt.lastTimePos + elapsedSeconds + IN_PLACE_SEEK_TOLERANCE_SECONDS
+    );
+}
+
+function syncAttemptPosition(
+    attempt: ResumeAttempt,
+    revision: number,
+    timePos: number,
+    pause: boolean,
+    nowMs: number,
+): void {
+    attempt.revision = revision;
+    attempt.snapshot.data.mpvPlaybackRevision = revision;
+    attempt.lastTimePos = timePos;
+    attempt.lastObservedAt = nowMs;
+    attempt.lastPaused = pause;
+}
+
+async function reconcileAttemptRevision(attempt: ResumeAttempt): Promise<boolean> {
+    if (isMpvPlaybackRevisionCurrent(attempt.revision)) return true;
+    if (
+        attempt.mode === true ||
+        attempt.fileRevision === undefined ||
+        !isMpvFileRevisionCurrent(attempt.fileRevision)
+    ) {
+        return false;
+    }
+    const state = await readMpvPlaybackState();
+    if (
+        !state ||
+        state.fileRevision !== attempt.fileRevision ||
+        !isMpvFileRevisionCurrent(attempt.fileRevision) ||
+        !isPositionWithinNormalPlayback(attempt, state.timePos, state.pause, Date.now())
+    ) {
+        return false;
+    }
+    syncAttemptPosition(attempt, state.playbackRevision, state.timePos, state.pause, Date.now());
+    return isMpvPlaybackRevisionCurrent(attempt.revision);
+}
+
 export async function chooseStremioResume(id: number, choice: StremioResumeChoice): Promise<boolean> {
     const attempt = pendingResume;
     if (!attempt || attempt.offer?.id !== id || attempt.applying) return false;
-    if (!isResumeAuthorized(attempt) || !isMpvPlaybackRevisionCurrent(attempt.revision)) {
+    if (!isResumeAuthorized(attempt)) {
         cancelResume(attempt);
+        return false;
+    }
+    if (!(await reconcileAttemptRevision(attempt))) {
+        cancelResume(attempt);
+        return false;
+    }
+    if (pendingResume !== attempt || attempt.offer?.id !== id || attempt.applying || !isResumeAuthorized(attempt)) {
         return false;
     }
     clearTimeout(attempt.offer.timer);
@@ -229,11 +293,31 @@ function resumeInProgress(snapshot: StremioPlaybackSnapshot): boolean {
     }
     const atStart = data.time_pos >= 0 && data.time_pos < 5;
     if (pendingResume?.key === key && isResumeAuthorized(pendingResume)) {
-        if (
-            pendingResume.applying ||
-            (pendingResume.revision === revision && snapshotCurrent && (mode !== true || atStart))
-        ) {
+        if (pendingResume.applying) {
             return true;
+        }
+        if (pendingResume.revision === revision && snapshotCurrent && (mode !== true || atStart)) {
+            syncAttemptPosition(pendingResume, revision, data.time_pos, data.pause, snapshot.capturedAt);
+            return true;
+        }
+        // MPV emits an internal `seek` event when attaching filters (e.g. vf/af) or
+        // switching tracks without actually moving the timeline. Preserve the active
+        // opening choice when the file is unchanged and playback stayed in place.
+        const sameFile =
+            pendingResume.fileRevision !== undefined &&
+            data.mpvFileRevision === pendingResume.fileRevision &&
+            isMpvFileRevisionCurrent(pendingResume.fileRevision);
+        if (
+            mode !== true &&
+            sameFile &&
+            snapshotCurrent &&
+            isPositionWithinNormalPlayback(pendingResume, data.time_pos, data.pause, snapshot.capturedAt)
+        ) {
+            syncAttemptPosition(pendingResume, revision, data.time_pos, data.pause, snapshot.capturedAt);
+            return true;
+        }
+        if (pendingResume.offer && (pendingResume.revision !== revision || !snapshotCurrent)) {
+            console.log("[Stremio] Resume choice cancelled after playback position changed.");
         }
     }
     cancelResume();
@@ -245,13 +329,28 @@ function resumeInProgress(snapshot: StremioPlaybackSnapshot): boolean {
     attemptedResumeSession = session;
     if (!eligible) return false;
 
-    const attempt: ResumeAttempt = { snapshot, key, mode, revision, abort: new AbortController() };
+    const attempt: ResumeAttempt = {
+        snapshot,
+        key,
+        mode,
+        revision,
+        fileRevision: data.mpvFileRevision,
+        lastTimePos: data.time_pos,
+        lastObservedAt: snapshot.capturedAt,
+        lastPaused: data.pause,
+        abort: new AbortController(),
+    };
     pendingResume = attempt;
     const signal = attempt.abort.signal;
 
     void readStremioResumePosition(snapshot, signal)
-        .then((point) => {
-            if (!point || signal.aborted || !isResumeAuthorized(attempt) || !isMpvPlaybackRevisionCurrent(revision)) {
+        .then(async (point) => {
+            if (
+                !point ||
+                signal.aborted ||
+                !isResumeAuthorized(attempt) ||
+                !(await reconcileAttemptRevision(attempt))
+            ) {
                 cancelResume(attempt);
             } else if (mode === "ask") {
                 offerResume(attempt, point);

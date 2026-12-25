@@ -465,6 +465,17 @@ Debug steps:
 
 ---
 
+## Git, PRs e verificação
+
+- **Conventional Commits em inglês** (`feat(scope): …`, `fix(scope): …`, `refactor(scope): …`, `perf: …`, `docs: …`, `chore: …`), **sempre com corpo descritivo** explicando o porquê. Sem a palavra "fase" nem referências a outros produtos/sites em commits, branches ou PRs. Corpo do PR em português.
+- **Commits locais:** pode commitar ao concluir a tarefa, sem pedir confirmação do usuário.
+- **Antes de abrir/editar PR:** mostre branch, commits, título e corpo do PR ao usuário e aguarde confirmação antes de publicar a branch para o PR ou editar o PR. No PowerShell, envie o corpo via here-string simples (`@'...'@`) com `--body-file -` para preservar UTF-8 e crases.
+- **Merge só quando o usuário pedir, com título e corpo customizados** (nunca o genérico `Merge pull request #NN`): use merge commit em Conventional Commits no formato `type(scope): descrição em inglês (#NN)` (`gh pr merge <num> --merge --subject "…" --body "…"`) e **mostre a mensagem proposta para aprovação antes de mergear**. Em PRs empilhados, mergeie de baixo para cima retargetando o próximo PR para `main`.
+- **Antes de commitar:** rode `npm run check` (ou `npm run lint`), `npm test`, `npm run build` (e `npm run check:userscript` ao mexer em `stremio-mpv-bridge/userscript/` ou `stremio-mpv-bridge/shared/stream-selection.js`). Use `git add` seletivo, nunca `git add -A`.
+- **Nunca commitar:** `.env`, `.config/`, `.anime_cache/`, `.claude/`, `plans/`, `docs/superpowers/`, `CLAUDE.md`, `AGENTS.md` (salvo pedido explícito), `TODO.md`, `log.txt`, `mpv.log`, nem URLs/credenciais com tokens reais.
+
+---
+
 ## Documentation Index
 
 - Project overview and setup: [README.md](README.md)

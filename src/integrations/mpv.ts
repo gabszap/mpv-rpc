@@ -140,6 +140,7 @@ export interface MpvData {
     path?: string;
     mpvPid?: number;
     mpvPlaybackRevision?: number;
+    mpvFileRevision?: number;
     mpvSeeking?: boolean;
     pause: boolean;
     percent_pos: number;
@@ -218,6 +219,7 @@ let socket: net.Socket | null = null;
 let requestId = 1;
 let isConnected = false;
 let playbackRevision = 0;
+let fileRevision = 0;
 const pendingRequests: Map<number, (data: any, error: unknown) => void> = new Map();
 let dataBuffer = "";
 let lastConnectionAttempt = 0;
@@ -246,6 +248,7 @@ export async function connect(): Promise<boolean> {
         socket.on("connect", () => {
             console.log("[MPV] Connected to MPV");
             playbackRevision++;
+            fileRevision++;
             isConnected = true;
             resolve(true);
         });
@@ -261,8 +264,11 @@ export async function connect(): Promise<boolean> {
                 if (!line.trim()) continue;
                 try {
                     const response = JSON.parse(line);
-                    if (response.event === "seek" || response.event === "start-file" || response.event === "end-file") {
+                    if (response.event === "seek") {
                         playbackRevision++;
+                    } else if (response.event === "start-file" || response.event === "end-file") {
+                        playbackRevision++;
+                        fileRevision++;
                     }
                     const id = response.request_id;
                     if (id && pendingRequests.has(id)) {
@@ -312,6 +318,34 @@ export function getConnectionStatus(): boolean {
 
 export function isMpvPlaybackRevisionCurrent(revision: number): boolean {
     return isConnected && revision === playbackRevision;
+}
+
+export function isMpvFileRevisionCurrent(revision: number): boolean {
+    return isConnected && revision === fileRevision;
+}
+
+export async function readMpvPlaybackState(): Promise<{
+    timePos: number;
+    pause: boolean;
+    playbackRevision: number;
+    fileRevision: number;
+} | null> {
+    if (!isConnected) return null;
+    const revBefore = playbackRevision;
+    const fileBefore = fileRevision;
+    const [timePos, pause] = await Promise.all([getProperty("time-pos"), getProperty("pause")]);
+    if (
+        !isConnected ||
+        fileRevision !== fileBefore ||
+        playbackRevision !== revBefore ||
+        typeof timePos !== "number" ||
+        !Number.isFinite(timePos) ||
+        timePos < 0 ||
+        typeof pause !== "boolean"
+    ) {
+        return null;
+    }
+    return { timePos, pause, playbackRevision: revBefore, fileRevision: fileBefore };
 }
 
 export async function isMpvPlaybackCurrent(data: Pick<MpvData, "mpvPid" | "path">): Promise<boolean> {
@@ -736,6 +770,7 @@ export async function getMpvData(onParsedPlayback?: (data: MpvData) => void): Pr
         const parsed = await parseFilename(parseTarget);
 
         const mpvPlaybackRevision = playbackRevision;
+        const mpvFileRevision = fileRevision;
         // Get other properties in parallel
         const [pause, percent_pos, time_pos, duration, artist, playlistPos, playlistCount, seeking] = await Promise.all(
             [
@@ -776,6 +811,7 @@ export async function getMpvData(onParsedPlayback?: (data: MpvData) => void): Pr
             path: currentPath,
             ...(Number.isSafeInteger(mpvPid) ? { mpvPid } : {}),
             mpvPlaybackRevision,
+            mpvFileRevision,
             ...(typeof seeking === "boolean" ? { mpvSeeking: seeking } : {}),
             pause,
             percent_pos,
