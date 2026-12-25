@@ -42,7 +42,7 @@
 
 ## Destaques
 
-O **MPV Discord RPC** acompanha a reprodução do MPV via IPC e transforma isso em Rich Presence no Discord. Para arquivos de anime, ele analisa o nome do arquivo, busca metadados e capa, resolve títulos de episódios e pode sincronizar o progresso com MyAnimeList, Trakt.tv e Stremio. Para filmes e outras séries, pode buscar pôster, título oficial e ano no TMDb.
+O **MPV Discord RPC** acompanha a reprodução do MPV via IPC e transforma isso em Rich Presence no Discord. Para arquivos de anime, ele analisa o nome do arquivo, busca metadados e capa, resolve títulos de episódios e pode sincronizar o progresso com MyAnimeList, Trakt.tv, Simkl e Stremio. Para filmes e outras séries, pode buscar pôster, título oficial e ano no TMDb.
 
 | | |
 | --- | --- |
@@ -128,7 +128,7 @@ npm run dev
 
 ## Bridge do Stremio
 
-O **Stremio MPV Bridge** é um workspace separado: um userscript do Violentmonkey/Tampermonkey mais um servidor local que permite ao Stremio Web abrir streams diretamente no MPV, com modos de playlist single, batch ou série completa e configuração de provedores.
+O **Stremio MPV Bridge** é um workspace separado: um userscript do Violentmonkey/Tampermonkey mais um servidor local que permite ao Stremio Web abrir streams diretamente no MPV, com playlists single, batch ou série completa (em ordem ou próximos não assistidos), retomada remota do Stremio, clique direito **Play in MPV** em streams específicos, links diretos vinculados ao episódio e configurações de reprodução/provedores no modal.
 
 1. Complete o início rápido acima.
 2. Instale `stremio-mpv-bridge/stremio-mpv.user.js` no seu gerenciador de userscript.
@@ -188,6 +188,7 @@ Copie `.env.example` para `.env` e ajuste apenas o que precisar. Valores ausente
 | `HIDE_IDLING` | `false` | Oculta a atividade enquanto o MPV está ocioso |
 | `SHOW_TITLE` | `true` | Usa o título resolvido como nome da atividade no Discord |
 | `TITLE_LANG` | `none` | Idioma do título de anime: `english`, `eng`, `romaji` ou `none`. Para resultados do TMDb só alterna entre o título oficial e o do arquivo (`none`); o idioma vem de `TMDB_LANG` |
+| `UPDATE_INTERVAL` | `1000` | Frequência (em milissegundos) de consulta ao estado do MPV |
 | `DEBUG` | `false` | Grava logs detalhados de provedores/sincronização em `.anime_cache/` |
 | `AUTO_FETCH` | `true` | Chave geral, do lado do RPC, para buscar automaticamente os próximos episódios. Também exige que a opção `autoFetch.enabled` da configuração do bridge esteja ATIVADA. |
 
@@ -243,6 +244,9 @@ Se você mudar `PORT`, atualize `CONFIG.SERVER_URL` em `stremio-mpv-bridge/users
 | `TRAKT_USE_TOR` | `false` | Roteia as requisições do Trakt por um proxy SOCKS5 do Tor |
 | `TRAKT_TOR_PROXY` | `socks5://127.0.0.1:9050` | URL do proxy SOCKS5 do Tor |
 | `STREMIO_SYNC` | `false` | Ativa o Continue Watching e a marcação de assistido no Stremio |
+| `STREMIO_RESUME` | `never` | Retomar da posição verificada do Stremio ao abrir: `never` (`false`), `ask` (console + modal no Stremio Web) ou `always` (legado `true`/`1` mantém uma posição mais avançada no MPV) |
+| `STREMIO_HISTORY` | `false` | Concilia o histórico de assistidos e protege o progresso remoto alterado por outro cliente Stremio durante a reprodução |
+| `STREMIO_LIBRARY_CREATION` | `off` | Como lidar com títulos IMDb ausentes no perfil ativo: `off`, `continue-watching` ou `add-to-library` |
 | `STREMIO_SYNC_THRESHOLD` | `85` | Percentual assistido para o Stremio marcar um item como assistido |
 | `STREMIO_PROGRESS_INTERVAL_MS` | `90000` | Intervalo mínimo entre gravações do Continue Watching, limitado a no mínimo `30000` |
 | `SYNC_DRY_RUN` | `false` | Registra as operações (scrobble Simkl/Trakt, gravações no Stremio, Auto-Fetch e MAL) sem executá-las |
@@ -256,7 +260,7 @@ O Auto-Fetch tem duas portas independentes, e **as duas precisam estar `true`** 
 | Porta | Onde | Papel |
 | --- | --- | --- |
 | `.env` → `AUTO_FETCH` (padrão `true`) | Lado do RPC | Chave geral. Quando `false`, o RPC nunca dispara o auto-fetch, independentemente da configuração do bridge. |
-| Config do bridge → `autoFetch.enabled` | Modal do userscript (Playback → Auto-Fetch Episodes) | Controle fino por instância. Quando DESATIVADO, o bridge ignora requisições de auto-fetch mesmo que o RPC dispare. |
+| Config do bridge → `autoFetch.enabled` | Modal do userscript (Playback → Auto-Fetch Episodes: **Off**, **Next in order** ou **Next unwatched**) | Controle fino por instância. Quando definido como **Off**, o bridge ignora requisições de auto-fetch mesmo que o RPC dispare. |
 
 > [!TIP]
 > Na prática, normalmente basta desativar o Auto-Fetch nas configurações do bridge. Defina `AUTO_FETCH=false` apenas quando quiser uma chave geral.
@@ -268,7 +272,7 @@ flowchart LR
     A[Reprodução no MPV] -->|socket IPC / named pipe| B[Parser de nome de arquivo]
     B --> C[Provedor de metadados + cache]
     C --> D[Discord Rich Presence]
-    C -.opcional.-> E[Sync MAL / Trakt / Stremio]
+    C -.opcional.-> E[Sync MAL / Trakt / Simkl / Stremio]
 ```
 
 O bridge do Stremio roda separadamente:
@@ -318,7 +322,7 @@ flowchart LR
 
 | Problema | O que verificar |
 | --- | --- |
-| O status do Discord não aparece | O Discord Desktop está aberto, `DISCORD_RPC=true` e o app foi recompilado depois de mudar a configuração |
+| O status do Discord não aparece | O Discord Desktop está aberto, `DISCORD_RPC=true` e você reiniciou o app ou rodou `reload` no console depois de editar o `.env` |
 | O MPV não é detectado | O `input-ipc-server` no `mpv.conf` coincide com o `MPV_IPC_PATH` |
 | O botão do Stremio diz que o servidor está offline | Rode `npm run bridge` ou `npm run start:all` |
 | O Stremio funciona numa porta personalizada no navegador, mas não no userscript | Atualize `CONFIG.SERVER_URL` em `stremio-mpv-bridge/userscript/src/constants.js` e rode `npm run build:userscript` |

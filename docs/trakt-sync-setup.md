@@ -8,6 +8,9 @@
 
 This feature allows you to automatically scrobble your anime watch progress to your Trakt.tv profile.
 
+> [!WARNING]
+> **Trakt API access:** In July 2026, API app registration was restricted to VIP accounts and users reported existing free-account apps disappearing, breaking integrations with `403` errors ([July discussion](https://github.com/trakt/trakt-api/discussions/898)). Trakt's [October 2026 policy](https://developer.trakt.tv/docs/api-use-policy) states that Standard API access is free and creating an app requires a verified GitHub account, rather than VIP. This integration remains available, but working credentials and current Trakt access limits are required. Simkl ([setup guide](simkl-sync-setup.md)) is another supported scrobbler for anime, series and movies.
+
 ### Prerequisites
 
 1. **Trakt API Application**:
@@ -32,14 +35,14 @@ Edit your `.env` file with the following settings:
 TRAKT_SYNC=true
 TRAKT_CLIENT_ID=your_client_id_here
 TRAKT_CLIENT_SECRET=your_client_secret_here
-TRAKT_SYNC_THRESHOLD=80
+TRAKT_SYNC_THRESHOLD=81
 TVDB_API_KEY=your_tvdb_key_here
 ```
 
 - `TRAKT_SYNC`: Set to `true` to enable the feature.
 - `TRAKT_CLIENT_ID`: The Client ID from your Trakt application.
 - `TRAKT_CLIENT_SECRET`: The Client Secret from your Trakt application.
-- `TRAKT_SYNC_THRESHOLD`: Percentage of the episode (0-100) that must be watched to trigger scrobble (default is 80).
+- `TRAKT_SYNC_THRESHOLD`: Percentage of the episode (0-100) that must be watched to trigger scrobble (default is 81).
 - `TVDB_API_KEY`: TheTVDB key used for safe anime episode order mapping when needed.
 
 #### Optional: Tor Proxy
@@ -91,6 +94,9 @@ TL;DR: Trakt sync works without TVDB, but some edge cases with unusual episode n
 
 Esta funcionalidade permite sincronizar automaticamente o seu progresso de episódios assistidos com o seu perfil no Trakt.tv.
 
+> [!WARNING]
+> **Acesso à API do Trakt:** Em julho de 2026, a criação de apps foi restrita a contas VIP e usuários relataram o desaparecimento de apps de contas gratuitas, interrompendo integrações com erros `403` ([discussão de julho](https://github.com/trakt/trakt-api/discussions/898)). A [política de outubro de 2026](https://developer.trakt.tv/docs/api-use-policy) informa que o acesso Standard é gratuito e que criar um app exige uma conta GitHub verificada, em vez de VIP. A integração continua disponível, mas depende de credenciais válidas e dos limites atuais do Trakt. O Simkl ([guia de configuração](simkl-sync-setup.md)) é outra opção de scrobbler para anime, séries e filmes.
+
 ### Pré-requisitos
 
 1. **Aplicação Trakt API**:
@@ -100,7 +106,7 @@ Esta funcionalidade permite sincronizar automaticamente o seu progresso de epis�
      - **Name**: `mpv-rpc` (ou qualquer nome)
      - **Redirect URI**: `urn:ietf:wg:oauth:2.0:oob`
      - **Javascript Origins**: deixe vazio
-     - - **Permissões**: selecione `scrobble`
+     - **Permissões**: selecione `scrobble`
    - Salve e copie seu **Client ID** e **Client Secret**.
 
 2. **Chave da API TheTVDB (recomendada para anime)**: Necessária para mapear com segurança temporada+episódio em ordem aired/default para episódio absoluto em alguns syncs de anime.
@@ -115,14 +121,14 @@ Edite o seu arquivo `.env` com as seguintes definições:
 TRAKT_SYNC=true
 TRAKT_CLIENT_ID=seu_client_id_aqui
 TRAKT_CLIENT_SECRET=seu_client_secret_aqui
-TRAKT_SYNC_THRESHOLD=80
+TRAKT_SYNC_THRESHOLD=81
 TVDB_API_KEY=sua_chave_tvdb_aqui
 ```
 
 - `TRAKT_SYNC`: Defina como `true` para ativar a funcionalidade.
 - `TRAKT_CLIENT_ID`: O Client ID da sua aplicação Trakt.
 - `TRAKT_CLIENT_SECRET`: O Client Secret da sua aplicação Trakt.
-- `TRAKT_SYNC_THRESHOLD`: Porcentagem do episódio (0-100) que deve ser assistida para disparar o scrobble (padrão é 80).
+- `TRAKT_SYNC_THRESHOLD`: Porcentagem do episódio (0-100) que deve ser assistida para disparar o scrobble (padrão é 81).
 - `TVDB_API_KEY`: Chave TheTVDB usada para mapeamento seguro de ordem de episódios de anime quando necessário.
 
 #### Opcional: Proxy Tor

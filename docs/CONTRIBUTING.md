@@ -43,8 +43,13 @@ Thank you for your interest in contributing to **mpv-rpc**! This guide will help
 | `npm run build` | Compile TypeScript to `dist/` |
 | `npm run dev` | Build and run the app |
 | `npm start` | Run the compiled app |
+| `npm run start:all` | Run both the RPC app and the Stremio bridge in one terminal |
 | `npm run bridge` | Start the Stremio → MPV bridge workspace |
+| `npm run build:userscript` | Rebuild `stremio-mpv-bridge/stremio-mpv.user.js` from `userscript/src/` |
+| `npm run check:userscript` | Verify the committed userscript bundle is up to date |
 | `npm start -- mal-auth` | Run the MAL OAuth authentication flow |
+| `npm start -- trakt-auth` | Run the Trakt OAuth device flow |
+| `npm start -- simkl-auth` | Run the Simkl OAuth V2 device flow |
 
 ---
 
@@ -118,6 +123,7 @@ Set `SYNC_DRY_RUN=true` in your `.env` file to run the app without affecting any
 - ✅ Discord Rich Presence still works (read-only — no writing)
 - ✅ MPV monitoring and filename parsing work
 - ✅ Logs show what WOULD be synced
+- ❌ Simkl scrobbles are skipped (logged)
 - ❌ Trakt scrobbles are skipped (logged)
 - ❌ Stremio Continue Watching and watched marking are skipped (logged)
 - ❌ Auto-Fetch requests are skipped (logged)
@@ -191,6 +197,7 @@ When submitting a PR, please include:
    - [ ] `npm test` passes
    - [ ] `npm run build` succeeds
    - [ ] `npm run check` passes (or fixes are included)
+   - [ ] `npm run check:userscript` passes (when touching `stremio-mpv-bridge/userscript/` or `stremio-mpv-bridge/shared/`)
    - [ ] No new `any` types introduced
    - [ ] Parser fallback order preserved (PTT → anime release regex → regex)
    - [ ] `.env` loading behavior unchanged
@@ -208,23 +215,28 @@ mpv-rpc/
 ├── src/                  # Core mpv-rpc application
 │   ├── index.ts          # Main entry point & update loop
 │   ├── core/             # Core intelligence & shared utilities
-│   │   ├── anime.ts          # Metadata resolution & caching
+│   │   ├── anime.ts          # Anime metadata resolution & caching
 │   │   ├── auto-fetch.ts     # Next-episode auto-fetch logic
-│   │   ├── config.ts         # Configuration & env loading
-│   │   ├── parser.ts         # Filename parsing (PTT + regex)
-│   │   ├── canonical-episode.ts
-│   │   ├── playbackIdentity.ts
 │   │   ├── bridge-config-migration.ts
+│   │   ├── canonical-episode.ts
+│   │   ├── config.ts         # Configuration & env loading
+│   │   ├── media.ts          # Movie & non-anime series resolution (TMDb)
+│   │   ├── metadata-router.ts # Routes between TMDb media and anime pipelines
+│   │   ├── parser-ptt.ts     # Native TypeScript release parser (PTT)
+│   │   ├── parser.ts         # Filename parsing (PTT + regex)
+│   │   ├── playbackIdentity.ts
+│   │   ├── title-tokens.ts
 │   │   └── userscript-config-sync.ts
 │   ├── integrations/         # System socket integration
 │   │   ├── mpv.ts            # MPV IPC connection
-│   │   └── discord.ts       # Discord Rich Presence
-│   ├── console/              # Interactive REPL for overrides
+│   │   └── discord.ts        # Discord Rich Presence (with activity deduplication)
+│   ├── console/              # Interactive REPL for overrides & resume prompts
 │   ├── functions/            # Global TypeScript type declarations
 │   ├── metadata/             # Fallback resolution
-│   ├── providers/            # Anime metadata providers (Jikan, AniList, Kitsu, TVDB)
+│   ├── providers/            # Metadata providers (Jikan, AniList, Kitsu, TVDB, TMDb)
 │   ├── mal-sync/             # MyAnimeList synchronization
-│   ├── stremio-sync/         # Stremio library sync
+│   ├── simkl-sync/           # Simkl scrobbling (completion on stop)
+│   ├── stremio-sync/         # Stremio sync, remote resume, history & library creation
 │   └── trakt-sync/           # Trakt.tv sync
 ├── stremio-mpv-bridge/   # Separate workspace: Stremio → MPV bridge
 ├── tests/                # Vitest test suite
@@ -236,9 +248,9 @@ mpv-rpc/
 
 1. **MPV → IPC**: `src/integrations/mpv.ts` connects to MPV's IPC server and fetches playback state.
 2. **Parser → Context**: `src/core/parser.ts` extracts series title, season, and episode from filenames (PTT → anime release regex → regex fallback).
-3. **Metadata Resolution**: `src/core/anime.ts` queries configured providers with caching (`.anime_cache/`).
-4. **Discord + MAL Sync**: `src/index.ts` orchestrates the update loop, updating Discord activity and optionally syncing to MAL.
-5. **Stremio Bridge**: `stremio-mpv-bridge/` provides a separate HTTP server (`/health`, `/play`) for Stremio integration.
+3. **Metadata Routing & Resolution**: `src/core/metadata-router.ts` routes playback between the TMDb media pipeline (`src/core/media.ts`) and the anime pipeline (`src/core/anime.ts`), with local caching under `.anime_cache/`.
+4. **Discord + Sync Services**: `src/index.ts` orchestrates the update loop, updating Discord Rich Presence and optionally syncing to MAL, Trakt, Simkl, and Stremio.
+5. **Stremio Bridge**: `stremio-mpv-bridge/` provides a local HTTP server (`/health`, `/diagnostics`, `/play`, `/config`, `/auto-fetch`, `/playlist/history`, `/playback/*`) and bundled userscript for Stremio Web integration.
 
 ### Key Invariants
 
@@ -274,7 +286,7 @@ If a metadata provider is down, the app automatically falls back to other provid
 Ensure all gate conditions are met:
 1. `MAL_SYNC=true` in `.env`
 2. Authenticated session (`npm start -- mal-auth`)
-3. Playback percent ≥ 80
+3. Playback percent ≥ 90 (`MAL_SYNC_THRESHOLD`)
 4. Episode number detected
 5. MAL ID resolved for the anime
 
@@ -284,8 +296,13 @@ Ensure all gate conditions are met:
 
 - [README.md](../README.md) — Project overview and setup
 - [README_PT.md](README_PT.md) — Portuguese overview
+- [ARCHITECTURE.md](ARCHITECTURE.md) — System architecture and data flow
+- [ROADMAP.md](ROADMAP.md) — Completed and planned features
+- [AGENTS.md](../AGENTS.md) — Agent and developer guide
 - [mal-sync-setup.md](mal-sync-setup.md) — MAL OAuth and sync setup
-- [stremio-mpv-bridge.md](stremio-mpv-bridge.md) — Stremio bridge setup
+- [simkl-sync-setup.md](simkl-sync-setup.md) — Simkl OAuth V2 and scrobbling setup
+- [trakt-sync-setup.md](trakt-sync-setup.md) — Trakt OAuth and scrobbling setup
+- [stremio-mpv-bridge.md](stremio-mpv-bridge.md) — Stremio bridge setup and sync guide
 
 ---
 
