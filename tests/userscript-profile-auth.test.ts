@@ -37,7 +37,10 @@ it("revokes a playback registered by another tab after the browser changes profi
     };
     const monitorId = "3b76e172-9ba7-4c29-821b-7013fd833d10";
     vi.stubGlobal("localStorage", { getItem: () => JSON.stringify(browserProfile) });
-    const settings = new Map<string, string | number>([["configVersion", 2], ["mpv-rpc-profile-monitor", monitorId]]);
+    const settings = new Map<string, string | number>([
+        ["configVersion", 2],
+        ["mpv-rpc-profile-monitor", monitorId],
+    ]);
     vi.stubGlobal("GM_getValue", (key: string, defaultValue: unknown) => settings.get(key) ?? defaultValue);
     const request = vi.fn(
         (options: {
