@@ -8,10 +8,66 @@ import { config } from "../core/config";
 import { ActivityType, Assets } from "../functions/types";
 import type { MpvData } from "./mpv";
 
+interface ActivityPayload {
+    type: ActivityType.Playing | ActivityType.Watching;
+    name?: string;
+    details: string;
+    state?: string;
+    startTimestamp?: number;
+    endTimestamp?: number;
+    largeImageKey: string;
+    largeImageText: string;
+    smallImageKey?: string;
+    smallImageText?: string;
+}
+
+const TIMESTAMP_DRIFT_TOLERANCE_SECONDS = 3;
+
 let client: Client | null = null;
 let isConnected = false;
+let lastSentActivity: ActivityPayload | null = null;
 let lastStatusLog = ""; // Avoid duplicate status logs
 const loggedInternalTitles = new Set<string>(); // One-shot log per unique internal title
+
+function timestampsDrifted(previous: number | undefined, next: number | undefined): boolean {
+    if (previous === undefined && next === undefined) return false;
+    if (previous === undefined || next === undefined) return true;
+    return Math.abs(previous - next) >= TIMESTAMP_DRIFT_TOLERANCE_SECONDS;
+}
+
+function hasActivityChanged(previous: ActivityPayload | null, next: ActivityPayload): boolean {
+    if (!previous) return true;
+
+    return (
+        previous.type !== next.type ||
+        previous.name !== next.name ||
+        previous.details !== next.details ||
+        previous.state !== next.state ||
+        previous.largeImageKey !== next.largeImageKey ||
+        previous.largeImageText !== next.largeImageText ||
+        previous.smallImageKey !== next.smallImageKey ||
+        previous.smallImageText !== next.smallImageText ||
+        timestampsDrifted(previous.startTimestamp, next.startTimestamp) ||
+        timestampsDrifted(previous.endTimestamp, next.endTimestamp)
+    );
+}
+
+/**
+ * Send activity to Discord only when fields or playback position actually changed.
+ * Resending SET_ACTIVITY every second triggers Discord's external-asset rate limits
+ * and causes cover/small icons to flicker back to the application fallback icon.
+ */
+async function sendActivity(payload: ActivityPayload): Promise<void> {
+    if (!client?.user) return;
+    if (!hasActivityChanged(lastSentActivity, payload)) return;
+
+    try {
+        await client.user.setActivity(payload);
+        lastSentActivity = payload;
+    } catch (e) {
+        console.error("[Discord] Error setting activity:", e);
+    }
+}
 
 /**
  * Returns true when a title looks like an internal Stremio page or a raw URL.
@@ -44,11 +100,13 @@ export async function connect(): Promise<boolean> {
         client.on("ready", () => {
             console.log("[Discord] Connected as", client?.user?.username);
             isConnected = true;
+            lastSentActivity = null;
         });
 
         client.on("disconnected", () => {
             console.log("[Discord] Disconnected");
             isConnected = false;
+            lastSentActivity = null;
         });
 
         await client.login();
@@ -85,6 +143,7 @@ export async function disconnect(): Promise<void> {
     }
     client = null;
     isConnected = false;
+    lastSentActivity = null;
     console.log("[Discord] Disconnected");
 }
 
@@ -99,6 +158,7 @@ export function getConnectionStatus(): boolean {
  * Clear the Discord activity
  */
 export async function clearActivity(): Promise<void> {
+    lastSentActivity = null;
     if (!client || !isConnected) return;
 
     try {
@@ -295,17 +355,13 @@ export async function setActivity(data: MpvData): Promise<void> {
 
     // Privacy Mode
     if (config.settings.privacyMode) {
-        try {
-            await client?.user?.setActivity({
-                type: ActivityType.Playing,
-                details: "Watching something",
-                largeImageKey: config.mpvIcon,
-                largeImageText: "MPV Media Player",
-            });
-            logStatus(data, { privacyMode: true });
-        } catch (e) {
-            console.error("[Discord] Error setting activity:", e);
-        }
+        await sendActivity({
+            type: ActivityType.Playing,
+            details: "Watching something",
+            largeImageKey: config.mpvIcon,
+            largeImageText: "MPV Media Player",
+        });
+        logStatus(data, { privacyMode: true });
         return;
     }
 
@@ -316,17 +372,13 @@ export async function setActivity(data: MpvData): Promise<void> {
             return;
         }
 
-        try {
-            await client?.user?.setActivity({
-                type: ActivityType.Playing,
-                details: "Idling...",
-                state: "No media playing",
-                largeImageKey: config.mpvIcon,
-                largeImageText: "MPV Media Player",
-            });
-        } catch (e) {
-            console.error("[Discord] Error setting activity:", e);
-        }
+        await sendActivity({
+            type: ActivityType.Playing,
+            details: "Idling...",
+            state: "No media playing",
+            largeImageKey: config.mpvIcon,
+            largeImageText: "MPV Media Player",
+        });
         return;
     }
 
@@ -341,17 +393,13 @@ export async function setActivity(data: MpvData): Promise<void> {
             await clearActivity();
             return;
         }
-        try {
-            await client?.user?.setActivity({
-                type: ActivityType.Playing,
-                details: "Watching something...",
-                state: "Unknown media",
-                largeImageKey: config.mpvIcon,
-                largeImageText: "MPV Media Player",
-            });
-        } catch (e) {
-            console.error("[Discord] Error setting activity:", e);
-        }
+        await sendActivity({
+            type: ActivityType.Playing,
+            details: "Watching something...",
+            state: "Unknown media",
+            largeImageKey: config.mpvIcon,
+            largeImageText: "MPV Media Player",
+        });
         return;
     }
 
@@ -361,17 +409,13 @@ export async function setActivity(data: MpvData): Promise<void> {
             await clearActivity();
             return;
         }
-        try {
-            await client?.user?.setActivity({
-                type: ActivityType.Playing,
-                details: "Watching something...",
-                state: "Unknown media",
-                largeImageKey: config.mpvIcon,
-                largeImageText: "MPV Media Player",
-            });
-        } catch (e) {
-            console.error("[Discord] Error setting activity:", e);
-        }
+        await sendActivity({
+            type: ActivityType.Playing,
+            details: "Watching something...",
+            state: "Unknown media",
+            largeImageKey: config.mpvIcon,
+            largeImageText: "MPV Media Player",
+        });
         return;
     }
 
@@ -386,21 +430,17 @@ export async function setActivity(data: MpvData): Promise<void> {
     const startTimestamp = isPaused ? undefined : Math.floor((now - data.time_pos * 1000) / 1000);
     const endTimestamp = isPaused ? undefined : Math.floor((now + (data.duration - data.time_pos) * 1000) / 1000);
 
-    try {
-        await client?.user?.setActivity({
-            type: ActivityType.Watching,
-            name: content.name,
-            details: content.details,
-            state: content.state,
-            startTimestamp,
-            endTimestamp,
-            largeImageKey: content.largeImageKey,
-            largeImageText: content.largeImageText,
-            smallImageKey: isPaused ? Assets.Pause : Assets.Play,
-            smallImageText: isPaused ? "Paused" : "Watching",
-        });
-        logStatus(data);
-    } catch (e) {
-        console.error("[Discord] Error setting activity:", e);
-    }
+    await sendActivity({
+        type: ActivityType.Watching,
+        name: content.name,
+        details: content.details,
+        state: content.state,
+        startTimestamp,
+        endTimestamp,
+        largeImageKey: content.largeImageKey,
+        largeImageText: content.largeImageText,
+        smallImageKey: isPaused ? Assets.Pause : Assets.Play,
+        smallImageText: isPaused ? "Paused" : "Watching",
+    });
+    logStatus(data);
 }
