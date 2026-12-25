@@ -2,6 +2,56 @@
 
 This file is managed by semantic-release.
 
+## [3.0.0](https://github.com/gabszap/mpv-rpc/compare/mpv-rpc-v2.8.0...mpv-rpc-v3.0.0) (2026-12-25)
+
+### ⚠ BREAKING CHANGES
+
+* **stremio:** Library sync requires the updated bridge and userscript. Reopen the item from the intended profile to replace the legacy playback authorization.
+
+Co-Authored-By: GPT 6.2 Sol <codex@users.noreply.github.com>
+
+### Features
+
+* **simkl:** add OAuth device authentication and scrobble API ([00b65c3](https://github.com/gabszap/mpv-rpc/commit/00b65c3dfe49ea30afffe588452d36810c48c363))
+* **simkl:** preserve trusted metadata identities for scrobbling ([dd5c67f](https://github.com/gabszap/mpv-rpc/commit/dd5c67f6e14583c8fd18c26d87a76317959a6f31))
+* **simkl:** scrobble playback transitions through a serial queue ([86ad48e](https://github.com/gabszap/mpv-rpc/commit/86ad48eeeeff78155565dc38113d8f961829396b))
+* **stremio:** create missing scoped library items on opt-in ([16e4b05](https://github.com/gabszap/mpv-rpc/commit/16e4b05de22e4a793449e4a5194c1b7e30bf0830))
+* **stremio:** expose playback preferences in the userscript ([e459a58](https://github.com/gabszap/mpv-rpc/commit/e459a581127c184ad88c11be1b1cd2648bcda734))
+* **stremio:** link direct URLs to a selected episode ([6848263](https://github.com/gabszap/mpv-rpc/commit/684826377084a68dcf0c9e7ea3f4774ce508b2e9))
+* **stremio:** offer numbered resume choices in the console ([234b0e8](https://github.com/gabszap/mpv-rpc/commit/234b0e8bc5def934947b4c63c86e40617668bb77))
+* **stremio:** offer resume choices for each opening ([aba7176](https://github.com/gabszap/mpv-rpc/commit/aba717678406cfaaf14f1808a76e9c85bd6a4184))
+* **stremio:** play a selected stream from its context menu ([bf3e6d0](https://github.com/gabszap/mpv-rpc/commit/bf3e6d0a964c84f44213f536f6d1a1fbb2ce8c2d))
+* **stremio:** queue unwatched episodes from anime addons ([9f96848](https://github.com/gabszap/mpv-rpc/commit/9f96848351c8d3627bb0afc5143a41606f32a22e))
+* **stremio:** queue upcoming unwatched episodes ([10823e0](https://github.com/gabszap/mpv-rpc/commit/10823e0d206da81de04eb6050a5a2e2155c9f359))
+* **stremio:** reconcile watched history for the active profile ([60cf4cf](https://github.com/gabszap/mpv-rpc/commit/60cf4cf8b570ab2d1219fb5f9330a8f160e6ab4c))
+* **stremio:** resume the selected item from remote progress ([98f251f](https://github.com/gabszap/mpv-rpc/commit/98f251f13b5b88f2976a3f13c9036ab57d6d3388))
+* **stremio:** share metadata resolution and add diagnostics ([dd9c8d4](https://github.com/gabszap/mpv-rpc/commit/dd9c8d495cefacaae57758b1a0ecc27c169da4b3))
+* **stremio:** show an on-page notice for ask resume ([ade3c81](https://github.com/gabszap/mpv-rpc/commit/ade3c8187ecd4d6e69bc8a84728637bd08c680c6))
+* **stremio:** show the ask resume message in a modal ([31b0df9](https://github.com/gabszap/mpv-rpc/commit/31b0df949a3af4e20638b573ceee89ffbb8ad957))
+
+### Bug Fixes
+
+* **console:** let playback sync drain on exit and quit ([8d7241e](https://github.com/gabszap/mpv-rpc/commit/8d7241ee1af461f30fc2be73797d82afa481bb2a))
+* **discord:** deduplicate RPC activity updates to stop cover flickering ([af9d4a6](https://github.com/gabszap/mpv-rpc/commit/af9d4a659b0dba98b38ad5acb075d90e4a034a47))
+* **simkl:** distinguish completed sessions from new progress saves ([510a4ea](https://github.com/gabszap/mpv-rpc/commit/510a4ea801f891686774c3fc2012c8ef27eb816b))
+* **simkl:** ignore incomplete playback reads and explain scrobble transitions ([bc44418](https://github.com/gabszap/mpv-rpc/commit/bc4441855d5b4aa11236a423c497c017f8314e70))
+* **stremio:** bind AutoFetch to the active playback session ([3999658](https://github.com/gabszap/mpv-rpc/commit/3999658ce9631cc382e60ca4936285fbe3598447))
+* **stremio:** bind library sync to the active profile ([0096bd9](https://github.com/gabszap/mpv-rpc/commit/0096bd99c40ed45dbe46a65a77d696cb07d3ee7f))
+* **stremio:** clear legacy playback associations explicitly ([bf7d299](https://github.com/gabszap/mpv-rpc/commit/bf7d299178fa18daccb4d4a30c4095b80a099d42))
+* **stremio:** consolidate playback preference choices ([77afd60](https://github.com/gabszap/mpv-rpc/commit/77afd60202bbc18e03e8fceac737b6865def294c))
+* **stremio:** flush progress through a bounded sync queue ([5a4c598](https://github.com/gabszap/mpv-rpc/commit/5a4c598e89450046a3f803b4d75032f26ac75748))
+* **stremio:** give resume catalog verification its own deadline ([249bcff](https://github.com/gabszap/mpv-rpc/commit/249bcffc00ba4123450f84e9a02dafc6cdb5917a))
+* **stremio:** integrate userscript preferences into existing settings ([fec057e](https://github.com/gabszap/mpv-rpc/commit/fec057e5c86e2d7305f507dddac90bd1ad2cb3f7))
+* **stremio:** launch the MPV player directly on Windows ([b050114](https://github.com/gabszap/mpv-rpc/commit/b0501147a218018a15d3b352045fc743c3a0fc8f))
+* **stremio:** log every confirmed progress sync ([6ea23ed](https://github.com/gabszap/mpv-rpc/commit/6ea23ed3a51cded35ab37c63ff42653c424abac2))
+* **stremio:** preserve resume offers across in-place internal MPV seeks ([1601033](https://github.com/gabszap/mpv-rpc/commit/1601033f1428ed44b3367757eb4c8798822caa86))
+* **stremio:** preserve watched state across retries and catalog changes ([ae31ba6](https://github.com/gabszap/mpv-rpc/commit/ae31ba6ed50b751f1f6ea66f636ba3df61c321df))
+* **stremio:** realign shifted watched bitsets by anchor offset ([a22b3a0](https://github.com/gabszap/mpv-rpc/commit/a22b3a0601a9eab7c726b635ea24f4bc0ae89172))
+* **stremio:** retain request deadlines during queue cancellation ([f8dcab9](https://github.com/gabszap/mpv-rpc/commit/f8dcab93c5450094c30ce5055c32e68133519de0))
+* **stremio:** revoke logged-out sessions and bound shutdown ([5b54ea0](https://github.com/gabszap/mpv-rpc/commit/5b54ea08f396c17ef1bb3e99777ae54c9075a83e))
+* **stremio:** save progress on exit automatically ([cfc44e0](https://github.com/gabszap/mpv-rpc/commit/cfc44e0c60a34c135c345b7ef4377b737ea84644))
+* **stremio:** validate datastore reads and write acknowledgements ([2a8036a](https://github.com/gabszap/mpv-rpc/commit/2a8036a0757c0aa1003cdc1eb14b7b31f1efb512))
+
 ## [2.8.0](https://github.com/gabszap/mpv-rpc/compare/mpv-rpc-v2.7.2...mpv-rpc-v2.8.0) (2026-11-09)
 
 ### Features
