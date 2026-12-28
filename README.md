@@ -88,6 +88,11 @@ cp .env.example .env
 
 The defaults work out of the box; edit values only for the features you use.
 
+> [!TIP]
+> **Recommended for best results (optional):** setting both [`TMDB_API_KEY`](https://www.themoviedb.org/settings/api) and [`TVDB_API_KEY`](https://thetvdb.com/api-information) in `.env` significantly improves metadata and sync accuracy:
+> - **`TMDB_API_KEY`** (free): enables movie and non-anime series posters, official titles, release years and episode names, and helps route non-anime content cleanly.
+> - **`TVDB_API_KEY`**: enables localized episode titles (e.g., `pt-BR`), season artwork, and safe aired-to-absolute episode mapping during syncs — even when `METADATA_PROVIDER` is not `tvdb`.
+
 ### 3. Enable MPV IPC
 
 Add this to your `mpv.conf`:
