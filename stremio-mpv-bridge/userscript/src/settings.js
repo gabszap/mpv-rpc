@@ -93,3 +93,23 @@ export function readStremioPreferences() {
         playlistHistoryMode: readAutoFetchMode() === "unwatched" ? "unwatched" : "sequential",
     };
 }
+
+const VALID_ICON_MODES = ["default", "config-only", "compact", "disabled"];
+
+export function buildCurrentBridgeConfig() {
+    const storedIconMode = GM_getValue("iconMode", "default");
+    const iconMode = VALID_ICON_MODES.includes(storedIconMode) ? storedIconMode : "default";
+    return {
+        configVersion: CURRENT_CONFIG_VERSION,
+        autoFetch: { enabled: readAutoFetchMode() !== "off" },
+        extraEpisodes: settings.extraEpisodes,
+        providers: settings.providers,
+        playlistMode: settings.playlistMode,
+        mpvShortcut: settings.mpvShortcut,
+        preferredGroup: settings.preferredGroup,
+        preferredQuality: settings.preferredQuality,
+        mpvArgsStr: settings.mpvArgsStr,
+        debug: Boolean(GM_getValue("debug", false)),
+        iconMode,
+    };
+}

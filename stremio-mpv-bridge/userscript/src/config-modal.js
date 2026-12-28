@@ -14,6 +14,7 @@ import {
     updateSingleProviderLabel,
 } from "./providers.js";
 import {
+    buildCurrentBridgeConfig,
     CURRENT_CONFIG_VERSION,
     DEFAULT_ACTIVE,
     readAutoFetchMode,
@@ -1500,19 +1501,7 @@ function saveConfig() {
     // object pending until the bridge acknowledges it so /play can retry
     // if the Save-time POST fails or the bridge is offline.
     try {
-        const bridgeConfig = {
-            configVersion: CURRENT_CONFIG_VERSION,
-            autoFetch: { enabled: autoFetchEnabled },
-            extraEpisodes: settings.extraEpisodes,
-            providers: settings.providers,
-            playlistMode: settings.playlistMode,
-            mpvShortcut: settings.mpvShortcut,
-            preferredGroup: settings.preferredGroup,
-            preferredQuality: settings.preferredQuality,
-            mpvArgsStr: settings.mpvArgsStr,
-            debug: debugEnabled,
-            iconMode: iconMode,
-        };
+        const bridgeConfig = buildCurrentBridgeConfig();
         // Mirrors src/userscript-config-sync.ts — keep in sync.
         // Mark this config as pending so /play can flush it first.
         bridgeState.pendingConfig = bridgeConfig;

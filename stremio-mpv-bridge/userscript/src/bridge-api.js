@@ -5,7 +5,7 @@ import { diagnosticSessionId, diagnosticVersion, STREMIO_PLAYBACK_PROTOCOL } fro
 import { CONFIG } from "./constants.js";
 import { log } from "./logging.js";
 import { fingerprintStremioProfile, readActiveStremioProfile } from "./profile-auth.js";
-import { settings } from "./settings.js";
+import { buildCurrentBridgeConfig, settings } from "./settings.js";
 import { isRealImdbId } from "./url-parser.js";
 
 // Mirrors src/userscript-config-sync.ts — keep in sync.
@@ -13,7 +13,7 @@ import { isRealImdbId } from "./url-parser.js";
 // The bridge is treated as a synchronized runtime cache. `pendingBridgeConfig`
 // holds the most recent config that has not yet been acknowledged by the bridge
 // and is flushed (re-posted to /config) before any /play call.
-export const bridgeState = { pendingConfig: null };
+export const bridgeState = { pendingConfig: null, syncedConfigJson: null };
 const PROFILE_MONITOR_KEY = "mpv-rpc-profile-monitor";
 let pendingProfileCheck = null;
 let checkProfileAgain = false;
@@ -111,6 +111,7 @@ export function postBridgeConfig(config) {
                 data: JSON.stringify(config),
                 onload: (r) => {
                     if (r.status >= 200 && r.status < 300) {
+                        bridgeState.syncedConfigJson = JSON.stringify(config);
                         resolve();
                         return;
                     }
@@ -142,6 +143,24 @@ async function flushPendingBridgeConfig() {
         bridgeState.pendingConfig = null;
     }
     return true;
+}
+
+export async function syncBridgeConfig() {
+    if (bridgeState.pendingConfig) {
+        return flushPendingBridgeConfig();
+    }
+    const current = buildCurrentBridgeConfig();
+    const serialized = JSON.stringify(current);
+    if (bridgeState.syncedConfigJson === serialized) {
+        return true;
+    }
+    try {
+        await postBridgeConfig(current);
+        return true;
+    } catch (error) {
+        log("[Bridge] Background config sync failed:", error.message);
+        return false;
+    }
 }
 
 function getNonEmptyString(value) {
@@ -245,7 +264,9 @@ export function sendToMPV(playlist, title, isCurrent) {
             return sendToMPVInner(playlist, title, isCurrent);
         });
     }
-    return sendToMPVInner(playlist, title, isCurrent);
+    // Reconcile persisted GM_getValue settings (e.g. providers toggled before a
+    // page reload or while the bridge was offline) before /play starts a session.
+    return syncBridgeConfig().then(() => sendToMPVInner(playlist, title, isCurrent));
 }
 
 async function sendToMPVInner(playlist, title, isCurrent) {

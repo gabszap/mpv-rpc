@@ -15,6 +15,7 @@ const {
 } = require("./shared/playlist-selection");
 const { extractReleaseGroup, findBestStream: findBestStreamShared } = require("./shared/stream-selection");
 const {
+    CINEMETA_URL,
     createStremioMetadataResolver,
     getSeriesVideoRoot,
     parseSeriesVideoPosition,
@@ -431,7 +432,7 @@ function buildAutoFetchedPlaybackContext(sourceContext, item) {
         nameSource: sourceContext.nameSource,
         metadataOrigin: sourceContext.metadataOrigin,
         mappingVerified: sourceContext.mappingVerified,
-        episodeTitle: readNonEmptyString(item.title),
+        episodeTitle: readNonEmptyString(item.episodeTitle),
         type: readNonEmptyString(sourceContext.type) ?? "series",
         season,
         episode,
@@ -1643,7 +1644,7 @@ function readSeriesMetaEpisode(video, roots, now = Date.now()) {
     return {
         ...position,
         videoId: video.id,
-        title: readNonEmptyString(video.title),
+        title: readNonEmptyString(video.title) ?? readNonEmptyString(video.name),
         releaseStatus: readVideoReleaseStatus(video, now),
     };
 }
@@ -1768,6 +1769,22 @@ async function checkEpisodeReleaseStatus(enabledProviders, imdbId, target, now =
             status: releaseCheck.status,
             source: `${provider.name || provider.id || "addon"} meta ${releaseCheck.candidateId}`,
         };
+    }
+
+    if (imdbId) {
+        const cinemetaCheck = await findConfirmedEpisodeReleaseStatus(
+            { url: CINEMETA_URL, name: "Cinemeta" },
+            [imdbId],
+            target,
+            now,
+            [],
+        );
+        if (cinemetaCheck.status !== "unknown") {
+            return {
+                status: cinemetaCheck.status,
+                source: `Cinemeta meta ${cinemetaCheck.candidateId}`,
+            };
+        }
     }
 
     return { status: "unknown", source: null };
@@ -2102,12 +2119,24 @@ async function collectNextEpisodes(
         }
     }
 
+    if (!discoveredEpisodes.length && imdbId) {
+        const cinemetaEpisodes = await fetchSeriesMeta({ url: CINEMETA_URL, name: "Cinemeta" }, imdbId);
+        if (cinemetaEpisodes.length > 0) {
+            discoveredEpisodes = cinemetaEpisodes;
+            console.log(`[MPV Bridge] Discovered ${cinemetaEpisodes.length} episodes from Cinemeta meta ${imdbId}`);
+        }
+    }
+
     const watched = history ? new Set(history.watchedVideoIds) : null;
-    if (discoveredEpisodes.length === 0 && history?.videoIds) {
-        discoveredEpisodes = history.videoIds
-            .filter((id) => id.startsWith(`${imdbId}:`))
-            .map((id) => readSeriesMetaEpisode({ id }, [imdbId]))
-            .filter(Boolean);
+    const fallbackCatalogVideoIds = history?.videoIds ?? releaseMetaContext.catalogVideoIds;
+    if (discoveredEpisodes.length === 0 && Array.isArray(fallbackCatalogVideoIds) && fallbackCatalogVideoIds.length) {
+        const catalogRoot = streamId ?? imdbId;
+        discoveredEpisodes = catalogRoot
+            ? fallbackCatalogVideoIds
+                  .filter((id) => typeof id === "string" && id.startsWith(`${catalogRoot}:`))
+                  .map((id) => readSeriesMetaEpisode({ id }, [catalogRoot]))
+                  .filter(Boolean)
+            : [];
     }
     if (discoveredEpisodes.length === 0) {
         console.log("[MPV Bridge] No series meta available, falling back to sequential episode increment");
@@ -2247,6 +2276,7 @@ async function collectNextEpisodes(
                 items.push({
                     url: streamItem.url,
                     title: streamItem.title || epKey,
+                    episodeTitle: ep.title ?? null,
                     displayTitle:
                         `${readNonEmptyString(name) || ""} ${epKey}${ep.title ? ` - ${ep.title}` : ""}`.trim(),
                     season: ep.season,

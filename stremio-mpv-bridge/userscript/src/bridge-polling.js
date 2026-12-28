@@ -1,6 +1,6 @@
 // Periodic bridge health and active Stremio profile checks.
 
-import { checkServer, revokeChangedStremioProfile } from "./bridge-api.js";
+import { bridgeState, checkServer, revokeChangedStremioProfile, syncBridgeConfig } from "./bridge-api.js";
 import { log } from "./logging.js";
 import { readActiveStremioProfile, sameStremioProfile } from "./profile-auth.js";
 import { showBridgeConnectedToast } from "./toasts.js";
@@ -32,7 +32,12 @@ async function pollBridge() {
     const isOnline = await checkServer();
     if (bridgePollInterval !== poll) return;
     log(`[BridgePoll] Tick: isOnline=${isOnline}, wasBridgeOnline=${wasBridgeOnline}`);
-    if (isOnline && !wasBridgeOnline) showBridgeConnectedToast();
+    if (isOnline && !wasBridgeOnline) {
+        showBridgeConnectedToast();
+        void syncBridgeConfig();
+    } else if (!isOnline) {
+        bridgeState.syncedConfigJson = null;
+    }
     wasBridgeOnline = isOnline;
 }
 

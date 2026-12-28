@@ -740,6 +740,24 @@
       playlistHistoryMode: readAutoFetchMode() === "unwatched" ? "unwatched" : "sequential"
     };
   }
+  var VALID_ICON_MODES = ["default", "config-only", "compact", "disabled"];
+  function buildCurrentBridgeConfig() {
+    const storedIconMode = GM_getValue("iconMode", "default");
+    const iconMode = VALID_ICON_MODES.includes(storedIconMode) ? storedIconMode : "default";
+    return {
+      configVersion: CURRENT_CONFIG_VERSION,
+      autoFetch: { enabled: readAutoFetchMode() !== "off" },
+      extraEpisodes: settings.extraEpisodes,
+      providers: settings.providers,
+      playlistMode: settings.playlistMode,
+      mpvShortcut: settings.mpvShortcut,
+      preferredGroup: settings.preferredGroup,
+      preferredQuality: settings.preferredQuality,
+      mpvArgsStr: settings.mpvArgsStr,
+      debug: Boolean(GM_getValue("debug", false)),
+      iconMode
+    };
+  }
 
   // stremio-mpv-bridge/userscript/src/url-parser.js
   var SERIES_ID = /^(?:tt\d+|[a-z][\w-]*:\d+)$/i;
@@ -793,7 +811,7 @@
   }
 
   // stremio-mpv-bridge/userscript/src/bridge-api.js
-  var bridgeState = { pendingConfig: null };
+  var bridgeState = { pendingConfig: null, syncedConfigJson: null };
   var PROFILE_MONITOR_KEY = "mpv-rpc-profile-monitor";
   var pendingProfileCheck = null;
   var checkProfileAgain = false;
@@ -884,6 +902,7 @@
           data: JSON.stringify(config),
           onload: (r) => {
             if (r.status >= 200 && r.status < 300) {
+              bridgeState.syncedConfigJson = JSON.stringify(config);
               resolve();
               return;
             }
@@ -913,6 +932,23 @@
       bridgeState.pendingConfig = null;
     }
     return true;
+  }
+  async function syncBridgeConfig() {
+    if (bridgeState.pendingConfig) {
+      return flushPendingBridgeConfig();
+    }
+    const current = buildCurrentBridgeConfig();
+    const serialized = JSON.stringify(current);
+    if (bridgeState.syncedConfigJson === serialized) {
+      return true;
+    }
+    try {
+      await postBridgeConfig(current);
+      return true;
+    } catch (error) {
+      log("[Bridge] Background config sync failed:", error.message);
+      return false;
+    }
   }
   function getNonEmptyString(value) {
     if (typeof value !== "string") {
@@ -1000,7 +1036,7 @@
         return sendToMPVInner(playlist, title, isCurrent);
       });
     }
-    return sendToMPVInner(playlist, title, isCurrent);
+    return syncBridgeConfig().then(() => sendToMPVInner(playlist, title, isCurrent));
   }
   async function sendToMPVInner(playlist, title, isCurrent) {
     if (!isCurrent()) throw new Error("Stremio route or profile changed");
@@ -1256,7 +1292,12 @@
     const isOnline = await checkServer();
     if (bridgePollInterval !== poll) return;
     log(`[BridgePoll] Tick: isOnline=${isOnline}, wasBridgeOnline=${wasBridgeOnline}`);
-    if (isOnline && !wasBridgeOnline) showBridgeConnectedToast();
+    if (isOnline && !wasBridgeOnline) {
+      showBridgeConnectedToast();
+      void syncBridgeConfig();
+    } else if (!isOnline) {
+      bridgeState.syncedConfigJson = null;
+    }
     wasBridgeOnline = isOnline;
   }
   function startBridgePolling() {
@@ -1624,13 +1665,15 @@
     if (native?.meta) content.catalogVideoIds = native.meta.videos.map((video) => video?.id);
     const videos = (nativeMeta ?? streamMeta)?.videos ?? [];
     for (const video of videos) {
-      if (video?.id === videoId && typeof video.title === "string") {
-        content.episodeTitle = video.title;
+      const videoTitle = typeof video?.title === "string" ? video.title : video?.name;
+      if (video?.id === videoId && typeof videoTitle === "string" && videoTitle.trim()) {
+        content.episodeTitle = videoTitle.trim();
       }
     }
     return videos.flatMap((video) => {
       const position = (0, import_stremio_metadata2.parseSeriesVideoPosition)(video?.id, streamId);
-      return position?.season > 0 ? [{ ...position, videoId: video.id, title: video.title }] : [];
+      const videoTitle = typeof video?.title === "string" ? video.title : video?.name;
+      return position?.season > 0 ? [{ ...position, videoId: video.id, title: videoTitle }] : [];
     });
   }
   async function collectStreams(content, limit, discoveredEpisodes, isCurrent, watched) {
@@ -3489,19 +3532,7 @@
     updateButtonInfo();
     showToast("Settings saved!", "success");
     try {
-      const bridgeConfig = {
-        configVersion: CURRENT_CONFIG_VERSION,
-        autoFetch: { enabled: autoFetchEnabled },
-        extraEpisodes: settings.extraEpisodes,
-        providers: settings.providers,
-        playlistMode: settings.playlistMode,
-        mpvShortcut: settings.mpvShortcut,
-        preferredGroup: settings.preferredGroup,
-        preferredQuality: settings.preferredQuality,
-        mpvArgsStr: settings.mpvArgsStr,
-        debug: debugEnabled,
-        iconMode
-      };
+      const bridgeConfig = buildCurrentBridgeConfig();
       bridgeState.pendingConfig = bridgeConfig;
       postBridgeConfig(bridgeConfig).then(() => {
         if (bridgeState.pendingConfig === bridgeConfig) {
@@ -3630,6 +3661,7 @@
       const isOnline = await checkServer();
       if (isOnline) {
         showBridgeConnectedToast();
+        void syncBridgeConfig();
       }
     } catch {
     }
