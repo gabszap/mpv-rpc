@@ -8,8 +8,10 @@ This project connects **MPV** playback to:
 2) **Anime metadata providers** (Jikan/AniList/Kitsu/TVDB)
 3) **Movie and series metadata** through TMDb (optionally, needs `TMDB_API_KEY`)
 4) **MyAnimeList (MAL) sync** (optionally)
-5) A separate **Stremio → MPV bridge** workspace
+5) **Trakt.tv scrobbling** (optionally)
 6) **Simkl scrobbling** for anime, series and movies (optionally)
+7) **Stremio library sync**, remote resume, watched history reconciliation and library creation (optionally)
+8) A separate **Stremio → MPV bridge** workspace (`stremio-mpv-bridge/`)
 
 The intent of this file is to keep work safe, reproducible, and easy to troubleshoot.
 
@@ -20,14 +22,17 @@ The intent of this file is to keep work safe, reproducible, and easy to troubles
 - **Build/test commands must remain accurate**:
   - Install dependencies: `npm install`
   - Build TypeScript (outputs to `dist/`): `npm run build`
+  - Lint and format check (Biome): `npm run check`
   - Run tests: `npm test`
   - Run one test file: `npx vitest run tests/parser.test.ts`
   - Run a filtered test: `npx vitest run -t "test name"`
   - Run compiled app: `npm start`
   - Build and run in one command: `npm run dev`
+  - Start both RPC and Stremio bridge in one terminal: `npm run start:all`
   - Start the Stremio bridge workspace: `npm run bridge`
-  - Rebuild the single-file userscript after editing `stremio-mpv-bridge/userscript/`: `npm run build:userscript`
-  - Run MAL OAuth flow: `npm start -- mal-auth`
+  - Rebuild the single-file userscript after editing `stremio-mpv-bridge/userscript/` or `stremio-mpv-bridge/shared/`: `npm run build:userscript`
+  - Verify the committed userscript bundle is fresh: `npm run check:userscript`
+  - Auth flows: `npm start -- mal-auth`, `npm start -- trakt-auth`, `npm start -- simkl-auth`
 
 - **If you change anything under `src/`, you must finish with:**
   - `npm test`
@@ -45,11 +50,11 @@ The intent of this file is to keep work safe, reproducible, and easy to troubles
   - Windows: `\\.\pipe\mpv`
   - Unix (Linux/macOS): `/tmp/mpv-socket`
 
-- **Equivalent video quality aliases must stay resolved by one implementation (`stremio-mpv-bridge/shared/stream-selection.js`):**
-  - `getQualityAliases()` and the stream scoring (`findBestStream`, release group and season detection) live only in `shared/stream-selection.js`; `server.js` `require`s it and the userscript bundles it. Never re-implement them in either consumer.
+- **Shared bridge modules (`stremio-mpv-bridge/shared/`)**:
+  - `getQualityAliases()` and stream scoring (`findBestStream`, release group and season detection) live only in `shared/stream-selection.js`; `server.js` `require`s it and the userscript bundles it. Never re-implement them in either consumer.
   - Aliases must resolve equivalent terms (e.g., `4K` ↔ `2160p`, `2K` ↔ `1440p`, `FHD` ↔ `1080p`, `HD` ↔ `720p`) to prevent quality filtering from failing or falling back to lower resolution streams.
-  - The module must stay free of Node-only and browser-only APIs. `tests/shared-stream-selection.test.ts` fails if a second definition appears.
-  - After editing it, run `npm run build:userscript` so `stremio-mpv.user.js` includes the change.
+  - Shared modules (`stream-selection.js`, `playlist-selection.js`, `stremio-metadata.js`, `stremio-protocol.js`, `stremio-watched.js`) must stay free of Node-only and browser-only APIs where bundled into the userscript. `tests/shared-stream-selection.test.ts` fails if a second definition appears.
+  - After editing any bundled file under `stremio-mpv-bridge/userscript/` or `stremio-mpv-bridge/shared/`, run `npm run build:userscript` and verify with `npm run check:userscript`.
 
 - **Start script (`npm run start:all`) must bypass npm spawn overhead:**
   - The script must execute the direct node commands (`node dist/index.js` and `node stremio-mpv-bridge/server.js`) without intermediate `npm run` task chaining, keeping boot time under ~6 seconds.
@@ -140,6 +145,12 @@ Filtered:
 npx vitest run -t "test name"
 ```
 
+### Lint & Format
+
+```bash
+npm run check
+```
+
 ### Build
 
 ```bash
@@ -160,16 +171,26 @@ Build + run:
 npm run dev
 ```
 
-### MAL OAuth
+RPC + Stremio bridge together:
+
+```bash
+npm run start:all
+```
+
+### Auth flows
 
 ```bash
 npm start -- mal-auth
+npm start -- trakt-auth
+npm start -- simkl-auth
 ```
 
 ### Stremio bridge workspace
 
 ```bash
 npm run bridge
+npm run build:userscript
+npm run check:userscript
 ```
 
 ---
@@ -181,6 +202,7 @@ npm run bridge
 1) **MPV → IPC**
    - `src/integrations/mpv.ts` connects to MPV’s IPC server and fetches playback state.
    - IPC path defaults are OS-specific (see Non‑Negotiables).
+   - Tracks `fileRevision` (incremented only on `connect`, `start-file`, `end-file`) separately from `playbackRevision` (also incremented on `seek`), so active Stremio `ask` resume offers survive internal in-place MPV seeks triggered by filter scripts while still cancelling on genuine manual seeks or file changes.
 
 2) **Parser → episode context**
    - `src/core/parser.ts` extracts:
@@ -215,11 +237,11 @@ npm run bridge
        - negative (not found): 10 minutes
      - Episode titles are also cached in-memory for the current run.
 
-4) **Discord + MAL sync**
-   - `src/index.ts` orchestrates the periodic update loop:
+4) **Discord + sync services**
+   - `src/index.ts` orchestrates the periodic update loop (`UPDATE_INTERVAL`, default `1000 ms`):
      - pull MPV state
-     - update Discord activity (`src/integrations/discord.ts`)
-     - optionally trigger MAL sync (`src/mal-sync/`)
+     - update Discord activity (`src/integrations/discord.ts`), deduplicating redundant payloads so external-asset rate limits do not cause cover flickering (`TIMESTAMP_DRIFT_TOLERANCE_SECONDS = 3`)
+     - optionally trigger MAL (`src/mal-sync/`), Trakt (`src/trakt-sync/`), Simkl (`src/simkl-sync/`), Stremio (`src/stremio-sync/`), and Auto-Fetch (`src/core/auto-fetch.ts`)
    - MAL sync triggers only when:
      - `MAL_SYNC=true`
      - authenticated session exists
@@ -228,11 +250,23 @@ npm run bridge
      - MAL ID is available for the resolved anime
      - Playback is not explicitly classified as a TMDb movie/series (`media_kind` is absent)
 
-5) **Interactive overrides**
-   - `src/console/` provides an interactive REPL for manual overrides.
-   - `src/index.ts` feeds it context derived from MPV filename / parsed fields.
+5) **Interactive console (`src/console/`)**
+   - `src/console/repl.ts` provides an interactive REPL for manual episode/series overrides (`episode-title`/`et`, `series-name`/`sn`, `clear-*`), `status`/`st`, live `.env` reload (`reload`, `reload all`), and numbered Stremio resume choices (`1` / `2` / `3`, `resume <id> <choice>`).
+   - `src/index.ts` feeds it context derived from MPV filename / parsed fields and the active Stremio resume offer ID.
 
 ### Critical files by change type
+
+- **Discord Rich Presence**
+  - edit: `src/integrations/discord.ts`
+  - validate: `tests/discord-activity-content.test.ts` and the full suite
+  - keep: activity payload deduplication (`hasActivityChanged` / `timestampsDrifted` with `TIMESTAMP_DRIFT_TOLERANCE_SECONDS = 3`) so steady playback does not hammer Discord IPC with external image URLs and cause cover art flickering; reset cached payload on `clearActivity()`, `disconnect()`, `ready`, and `disconnected`, and do not advance the cache if `setActivity()` throws.
+
+- **Stremio sync, remote resume, history & library creation**
+  - edit: `src/stremio-sync/*`, `src/integrations/mpv.ts`, `src/index.ts`
+  - validate: `tests/stremio-*.test.ts`, `tests/mpv-incomplete-snapshot.test.ts` and the full suite
+  - keep: active-profile auth binding and revocation on profile switch/sign-out (`.config/.stremio_tokens.json`); `STREMIO_RESUME` modes (`never`/`ask`/`always` + legacy `true`/`1`) with `mpvFileRevision` vs `playbackRevision` preserving active `ask` offers across in-place internal MPV seeks while cancelling on real manual seeks; `STREMIO_HISTORY` remote-change protection and watched bitset realignment (`src/stremio-sync/bitset.ts`); `STREMIO_LIBRARY_CREATION` (`off`/`continue-watching`/`add-to-library`) gated on verified IMDb + Cinemeta metadata; bounded shutdown flush (up to 4s) on normal exit/signals.
+  - logs: with `DEBUG=true`, details go to `.anime_cache/stremio_sync_log.txt` and `.anime_cache/stremio_api_log.txt` (tokens and signed stream URLs excluded); live session info is exposed at `GET http://127.0.0.1:9632/diagnostics`.
+  - setup: [Stremio bridge guide](docs/stremio-mpv-bridge.md)
 
 - **Simkl scrobbling**
   - edit: `src/simkl-sync/` and runtime hooks in `src/index.ts`
@@ -241,6 +275,12 @@ npm run bridge
   - OAuth V2 Device flow uses form fields client_id/scope then device_code polling; no client secret or PKCE verifier for this grant. Tokens live in `.config/.simkl_tokens.json`; logs in `.anime_cache/api_log.txt` always exclude credentials.
   - Do not finalize on unavailable metadata while MPV remains connected. Shutdown is bounded and retries are in memory, without durable offline replay.
   - setup: [Simkl guide](docs/simkl-sync-setup.md)
+
+- **Trakt.tv scrobbling**
+  - edit: `src/trakt-sync/` and runtime hooks in `src/index.ts`
+  - validate: Trakt tests under `tests/` and the full suite
+  - keep: default `TRAKT_SYNC_THRESHOLD=81`, 60s per-episode cooldown, optional Tor SOCKS5 proxy (`TRAKT_USE_TOR` / `TRAKT_TOR_PROXY`), and safe TVDB episode-order mapping (skip ambiguous syncs rather than guessing).
+  - setup: [Trakt guide](docs/trakt-sync-setup.md)
 
 - **Parser changes / filename detection**
   - edit: `src/core/parser.ts`
@@ -273,8 +313,9 @@ npm run bridge
   - keep: endpoint expectations `/health` + `/play` (see playbook)
 
 - **Stremio userscript (`stremio-mpv-bridge/stremio-mpv.user.js`) — generated file, do not edit by hand**
-  - edit: `stremio-mpv-bridge/userscript/src/**` (code) and `stremio-mpv-bridge/userscript/header.txt` (metadata block)
-  - layout: `main.js` (entry/`init`), `settings.js` (persisted settings, exposed as the mutable `settings` object — ES module imports cannot be reassigned), `bridge-api.js`, `bridge-polling.js`, `providers.js`, `stream-selection.js` (thin adapter over `shared/stream-selection.js`), `playback.js`, `config-modal.js`, `floating-ui.js`, `toasts.js`, `url-parser.js`, `page-scraper.js`, `icon-mode.js`, `logging.js`, `constants.js`
+  - edit: `stremio-mpv-bridge/userscript/src/**` (code), `stremio-mpv-bridge/userscript/header.txt` (metadata block), and `stremio-mpv-bridge/shared/**` (shared pure modules)
+  - layout (`userscript/src/`): `main.js` (entry/`init`), `settings.js` (persisted settings, exposed as the mutable `settings` object — ES module imports cannot be reassigned), `bridge-api.js`, `bridge-polling.js`, `providers.js`, `stream-fetch.js`, `stream-menu.js` (right-click **Play in MPV** context menu), `stream-selection.js` (thin adapter over `shared/stream-selection.js`), `playback.js`, `profile-auth.js`, `config-modal.js`, `confirm-modal.js`, `floating-ui.js`, `toasts.js`, `url-parser.js`, `icon-mode.js`, `logging.js`, `constants.js`
+  - server-side bridge helpers: `stremio-mpv-bridge/server.js`, `stremio-mpv-bridge/playlist-history.js`, and `stremio-mpv-bridge/shared/{playlist-selection,stream-selection,stremio-metadata,stremio-protocol,stremio-watched}.js`
   - globals `GM_*` come from Violentmonkey; do not import them
   - rebuild: `npm run build:userscript` (esbuild bundles to the single file Violentmonkey needs)
   - verify: `npm run check:userscript`; `tests/userscript-bundle.test.ts` fails when the committed output is stale
@@ -300,19 +341,18 @@ This repo uses two “channels”:
 - MAL sync decisions (skips + success) are logged in `src/index.ts`.
 - Provider fallback attempts may log to console when relevant.
 
-### 2) Provider/API call log (debug-only)
+### 2) Provider/API call logs (`.anime_cache/`)
 
-- When `DEBUG=true`, providers may write detailed API logs to:
-  - `.anime_cache/api_log.txt`
-- This log is intended for:
-  - tracking provider outages/timeouts (e.g., Jikan issues)
-  - confirming which endpoints were called
-  - understanding fallback behavior
+- `.anime_cache/api_log.txt`:
+  - Anime metadata providers write detailed API logs here when `DEBUG=true`.
+  - **TMDb** and **Simkl** always log actual API calls, failures, and retries here even when `DEBUG=false` (with credentials/tokens excluded).
+- `.anime_cache/stremio_sync_log.txt` and `.anime_cache/stremio_api_log.txt`:
+  - Written when `DEBUG=true`, recording verified Stremio identity, title source, diagnostic IDs, and API calls (tokens and signed stream URLs excluded).
 
 Guideline:
 
 - Prefer **console logs** for actionable user feedback.
-- Use **`.anime_cache/api_log.txt`** for high-volume diagnostics that would otherwise spam the terminal.
+- Use **`.anime_cache/*_log.txt`** for high-volume diagnostics that would otherwise spam the terminal, and never log credentials, auth keys, or signed stream URLs.
 
 ---
 
@@ -429,8 +469,12 @@ This repo includes a separate workspace in `stremio-mpv-bridge/`.
 
 Contract:
 
-- `GET /health` returns server status (used by clients to verify connectivity).
-- `POST /play` opens URLs in MPV. Bridge-created sessions use `--autocreate-playlist=no` after custom arguments, preventing MPV from scanning the temporary playlist directory (where TypeScript `.ts` files can be mistaken for transport-stream videos). Keep legitimate remote `.ts` streams playable. Bridge sessions also use `--osd-playlist-entry=title`; auto-fetch appends titled M3U entries via `loadlist` so queued series/anime episodes show their series, position and provider episode title before playback. Preserve raw stream URLs and release titles for matching/deduplication; temporary append playlists are deleted once IPC replies.
+- `GET /health` returns server status and `MPV_PATH` (used by clients to verify connectivity).
+- `GET /diagnostics` returns bridge/userscript versions, playback protocol, selected item IDs, authorization state, title source, and diagnostic ID.
+- `POST /play` opens URLs in MPV and binds verified playback context. On Windows, bare `mpv`/`mpv.com` resolves to `mpv.exe` so the bridge can match the spawned player PID over IPC. Bridge-created sessions use `--autocreate-playlist=no` after custom arguments, preventing MPV from scanning the temporary playlist directory (where TypeScript `.ts` files can be mistaken for transport-stream videos). Keep legitimate remote `.ts` streams playable. Bridge sessions also use `--osd-playlist-entry=title`; auto-fetch (`POST /auto-fetch`) appends titled M3U entries via IPC `loadlist` so queued series/anime episodes show their series, position and provider episode title before playback. Preserve raw stream URLs and release titles for matching/deduplication; temporary append playlists are deleted once IPC replies.
+- `POST /config` persists userscript settings to `.config/.stremio-mpv-config.json`.
+- `POST /playlist/history` reads active profile watched history for **Next unwatched** playlists.
+- `POST /playback/profile`, `POST /playback/revoke-auth`, and `POST /playback/clear-legacy-context` manage profile binding, auth revocation on profile switch/sign-out, and legacy data cleanup.
 - There is **no legacy scrobble endpoint** in the intended contract; do not reintroduce it.
 
 Debug steps:
@@ -481,7 +525,11 @@ Debug steps:
 - Project overview and setup: [README.md](README.md)
 - Portuguese overview: [README_PT.md](docs/README_PT.md)
 - System Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- Contributing guide: [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md)
+- Roadmap: [docs/ROADMAP.md](docs/ROADMAP.md)
 - MAL OAuth and sync setup: [docs/mal-sync-setup.md](docs/mal-sync-setup.md)
-- Stremio bridge setup and usage: [docs/stremio-mpv-bridge.md](docs/stremio-mpv-bridge.md)
+- Simkl OAuth V2 and scrobbling setup: [docs/simkl-sync-setup.md](docs/simkl-sync-setup.md)
+- Trakt OAuth and scrobbling setup: [docs/trakt-sync-setup.md](docs/trakt-sync-setup.md)
+- Stremio bridge setup and sync guide: [docs/stremio-mpv-bridge.md](docs/stremio-mpv-bridge.md)
 
 Prefer linking to the docs above for long setup steps instead of duplicating them here.
