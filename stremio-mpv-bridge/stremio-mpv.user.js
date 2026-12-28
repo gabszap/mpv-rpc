@@ -2258,7 +2258,7 @@
       const tooltipAttr = defaults.tooltip ? `title="${defaults.tooltip.replace(/"/g, "&quot;")}"` : "";
       const helpSpan = defaults.tooltip ? `<span class="mpv-tooltip-help" ${tooltipAttr}>?</span>` : "";
       return `
-        <div class="mpv-form-group mpv-provider-item ${p.enabled ? "" : "mpv-provider-disabled"}" data-id="${p.id}" data-url="${p.url || ""}" style="transition: transform 0.2s, opacity 0.2s;">
+        <div class="mpv-form-group mpv-provider-item ${p.enabled ? "" : "mpv-provider-disabled"}" data-id="${p.id}" data-url="${p.url || ""}">
             <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">
                 <div style="display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0;">
                     <button type="button" class="mpv-drag-handle" title="Drag to reorder" style="background: transparent; border: none; color: #666; cursor: grab; padding: 4px; display: flex; align-items: center; justify-content: center; transition: color 0.2s; font-size: 16px; flex-shrink: 0;">☰</button>
@@ -2436,10 +2436,23 @@
             .mpv-direct-association {
                 margin-top: 8px; color: #ccc; font-size: 13px; cursor: pointer;
             }
+            .mpv-provider-item {
+                position: relative;
+                padding: 8px;
+                margin-bottom: 10px !important;
+                border-radius: 10px;
+                transition: background 0.18s ease, box-shadow 0.18s ease, opacity 0.2s ease;
+            }
             .mpv-drag-handle { touch-action: none; user-select: none; }
             .mpv-drag-handle:hover { color: #fff !important; }
             .mpv-drag-handle:active, .mpv-provider-item.dragging .mpv-drag-handle { cursor: grabbing !important; color: #c4b5fd !important; }
-            .mpv-provider-item.dragging { opacity: 0.9; transform: scale(1.01); border-radius: 10px; background: rgba(139, 92, 246, 0.14); outline: 1px solid rgba(139, 92, 246, 0.55); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); }
+            .mpv-provider-item.dragging {
+                z-index: 10;
+                opacity: 1;
+                background: rgba(24, 20, 34, 0.96);
+                box-shadow: inset 0 0 0 1px rgba(139, 92, 246, 0.6), 0 10px 24px rgba(0, 0, 0, 0.45);
+                will-change: transform;
+            }
             .mpv-provider-item.mpv-provider-disabled { opacity: 0.55; }
             .mpv-provider-item.mpv-provider-disabled .mpv-provider-label { color: #888; }
             .mpv-toggle-track {
@@ -3007,7 +3020,7 @@
     let finishProviderDrag = () => {
     };
     const closeModal = () => {
-      finishProviderDrag();
+      finishProviderDrag(true);
       modal.classList.remove("active");
       setTimeout(() => modal.remove(), 300);
       document.removeEventListener("keydown", handleEsc);
@@ -3293,7 +3306,7 @@
       const helpSpan = defaults.tooltip ? `<span class="mpv-tooltip-help" ${tooltipAttr}>?</span>` : "";
       const placeholder = defaults.placeholder;
       const newProviderHTML = `
-            <div class="mpv-form-group mpv-provider-item" data-id="${id}" style="transition: transform 0.2s, opacity 0.2s;">
+            <div class="mpv-form-group mpv-provider-item" data-id="${id}">
                 <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">
                     <div style="display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0;">
                         <button type="button" class="mpv-drag-handle" title="Drag to reorder" style="background: transparent; border: none; color: #666; cursor: grab; padding: 4px; display: flex; align-items: center; justify-content: center; transition: color 0.2s; font-size: 16px; flex-shrink: 0;">☰</button>
@@ -3359,7 +3372,7 @@
       const newNum = maxNum + 1;
       const newId = `custom${newNum}`;
       const newProviderHTML = `
-            <div class="mpv-form-group mpv-provider-item" data-id="${newId}" style="transition: transform 0.2s, opacity 0.2s;">
+            <div class="mpv-form-group mpv-provider-item" data-id="${newId}">
                 <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">
                     <div style="display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0;">
                         <button type="button" class="mpv-drag-handle" title="Drag to reorder" style="background: transparent; border: none; color: #666; cursor: grab; padding: 4px; display: flex; align-items: center; justify-content: center; transition: color 0.2s; font-size: 16px; flex-shrink: 0;">☰</button>
@@ -3410,32 +3423,93 @@
     let draggedItem = null;
     let activeDragPointerId = null;
     let activeDragHandle = null;
+    let dragStartClientY = 0;
+    let dragOffsetY = 0;
+    let settleTimer = null;
+    let settlingItem = null;
+    const prefersReducedMotion = () => typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const clearSettlingItem = () => {
+      if (settleTimer !== null) {
+        clearTimeout(settleTimer);
+        settleTimer = null;
+      }
+      if (settlingItem) {
+        settlingItem.classList.remove("dragging");
+        settlingItem.style.transition = "";
+        settlingItem.style.transform = "";
+        settlingItem = null;
+      }
+    };
+    const animateFlipItems = (elements, beforeTops) => {
+      if (prefersReducedMotion()) return;
+      const moved = [];
+      for (const el of elements) {
+        const beforeTop = beforeTops.get(el);
+        if (beforeTop === void 0) continue;
+        const deltaY = beforeTop - el.getBoundingClientRect().top;
+        if (Math.abs(deltaY) < 0.5) continue;
+        el.style.transition = "none";
+        el.style.transform = `translate3d(0, ${deltaY}px, 0)`;
+        moved.push(el);
+      }
+      if (moved.length === 0) return;
+      void moved[0].offsetHeight;
+      for (const el of moved) {
+        el.style.transition = "transform 200ms cubic-bezier(0.22, 1, 0.36, 1)";
+        el.style.transform = "translate3d(0, 0, 0)";
+        const cleanup = () => {
+          if (el !== draggedItem && el !== settlingItem) {
+            el.style.transition = "";
+            el.style.transform = "";
+          }
+        };
+        el.addEventListener("transitionend", cleanup, { once: true });
+      }
+    };
     const handleProviderPointerMove = (e) => {
       if (!draggedItem || activeDragPointerId !== null && e.pointerId !== activeDragPointerId) return;
       const container = modal.querySelector("#mpv-providers-container");
       if (!container) return;
+      dragOffsetY = e.clientY - dragStartClientY;
+      draggedItem.style.transition = "none";
+      draggedItem.style.transform = `translate3d(0, ${dragOffsetY}px, 0)`;
+      const draggedRect = draggedItem.getBoundingClientRect();
+      const draggedCenterY = draggedRect.top + draggedRect.height / 2;
       const siblings = Array.from(container.querySelectorAll(".mpv-provider-item")).filter(
         (el) => el !== draggedItem
       );
       let insertBeforeEl = null;
       for (const sibling of siblings) {
         const rect = sibling.getBoundingClientRect();
-        if (e.clientY < rect.top + rect.height / 2) {
+        if (draggedCenterY < rect.top + rect.height / 2) {
           insertBeforeEl = sibling;
           break;
         }
       }
+      const needsMove = insertBeforeEl ? draggedItem.nextElementSibling !== insertBeforeEl : container.lastElementChild !== draggedItem;
+      if (!needsMove) return;
+      const beforeTops = new Map(siblings.map((el) => [el, el.getBoundingClientRect().top]));
+      const draggedTopBefore = draggedRect.top;
       if (insertBeforeEl) {
-        if (draggedItem.nextElementSibling !== insertBeforeEl) {
-          container.insertBefore(draggedItem, insertBeforeEl);
-        }
-      } else if (container.lastElementChild !== draggedItem) {
+        container.insertBefore(draggedItem, insertBeforeEl);
+      } else {
         container.appendChild(draggedItem);
       }
+      const layoutShift = draggedItem.getBoundingClientRect().top - draggedTopBefore;
+      dragStartClientY += layoutShift;
+      dragOffsetY = e.clientY - dragStartClientY;
+      draggedItem.style.transition = "none";
+      draggedItem.style.transform = `translate3d(0, ${dragOffsetY}px, 0)`;
+      animateFlipItems(siblings, beforeTops);
     };
-    finishProviderDrag = () => {
-      if (!draggedItem) return;
-      draggedItem.classList.remove("dragging");
+    const handleProviderPointerEnd = () => finishProviderDrag(false);
+    const handleProviderWindowBlur = () => finishProviderDrag(true);
+    finishProviderDrag = (immediate = false) => {
+      const item = draggedItem;
+      if (!item) {
+        if (immediate) clearSettlingItem();
+        return;
+      }
       if (activeDragHandle && activeDragPointerId !== null) {
         try {
           if (activeDragHandle.hasPointerCapture?.(activeDragPointerId)) {
@@ -3444,14 +3518,30 @@
         } catch {
         }
       }
+      const remainingOffset = dragOffsetY;
       draggedItem = null;
       activeDragPointerId = null;
       activeDragHandle = null;
+      dragOffsetY = 0;
       document.body.style.cursor = "";
       window.removeEventListener("pointermove", handleProviderPointerMove);
-      window.removeEventListener("pointerup", finishProviderDrag);
-      window.removeEventListener("pointercancel", finishProviderDrag);
-      window.removeEventListener("blur", finishProviderDrag);
+      window.removeEventListener("pointerup", handleProviderPointerEnd);
+      window.removeEventListener("pointercancel", handleProviderPointerEnd);
+      window.removeEventListener("blur", handleProviderWindowBlur);
+      if (immediate || prefersReducedMotion() || Math.abs(remainingOffset) < 1) {
+        item.classList.remove("dragging");
+        item.style.transition = "";
+        item.style.transform = "";
+        return;
+      }
+      settlingItem = item;
+      item.style.transition = "transform 180ms cubic-bezier(0.22, 1, 0.36, 1)";
+      item.style.transform = "translate3d(0, 0, 0)";
+      const done = () => {
+        if (settlingItem === item) clearSettlingItem();
+      };
+      item.addEventListener("transitionend", done, { once: true });
+      settleTimer = setTimeout(done, 210);
     };
     modal.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
@@ -3461,20 +3551,25 @@
       if (!item) return;
       e.preventDefault();
       e.stopPropagation();
-      finishProviderDrag();
+      finishProviderDrag(true);
+      clearSettlingItem();
       draggedItem = item;
       activeDragPointerId = e.pointerId;
       activeDragHandle = handle;
+      dragStartClientY = e.clientY;
+      dragOffsetY = 0;
       item.classList.add("dragging");
+      item.style.transition = "none";
+      item.style.transform = "translate3d(0, 0, 0)";
       document.body.style.cursor = "grabbing";
       try {
         handle.setPointerCapture?.(e.pointerId);
       } catch {
       }
       window.addEventListener("pointermove", handleProviderPointerMove);
-      window.addEventListener("pointerup", finishProviderDrag);
-      window.addEventListener("pointercancel", finishProviderDrag);
-      window.addEventListener("blur", finishProviderDrag);
+      window.addEventListener("pointerup", handleProviderPointerEnd);
+      window.addEventListener("pointercancel", handleProviderPointerEnd);
+      window.addEventListener("blur", handleProviderWindowBlur);
     });
     modal.addEventListener("keydown", (e) => {
       if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
@@ -3483,12 +3578,17 @@
       const item = handle.closest(".mpv-provider-item");
       const container = modal.querySelector("#mpv-providers-container");
       if (!item || !container) return;
+      const swapTarget = e.key === "ArrowUp" ? item.previousElementSibling : item.nextElementSibling;
+      if (!swapTarget) return;
       e.preventDefault();
-      if (e.key === "ArrowUp" && item.previousElementSibling) {
-        container.insertBefore(item, item.previousElementSibling);
-      } else if (e.key === "ArrowDown" && item.nextElementSibling) {
-        container.insertBefore(item.nextElementSibling, item);
+      const items = [item, swapTarget];
+      const beforeTops = new Map(items.map((el) => [el, el.getBoundingClientRect().top]));
+      if (e.key === "ArrowUp") {
+        container.insertBefore(item, swapTarget);
+      } else {
+        container.insertBefore(swapTarget, item);
       }
+      animateFlipItems(items, beforeTops);
       handle.focus();
     });
   }
