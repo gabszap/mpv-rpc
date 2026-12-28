@@ -1,6 +1,6 @@
 // Entry point: initializes the userscript.
 
-import { checkServer } from "./bridge-api.js";
+import { checkServer, syncBridgeConfig } from "./bridge-api.js";
 import { startBridgePolling, stopBridgePolling } from "./bridge-polling.js";
 import { createConfigModal } from "./config-modal.js";
 import {
@@ -49,6 +49,7 @@ async function init() {
         const isOnline = await checkServer();
         if (isOnline) {
             showBridgeConnectedToast();
+            void syncBridgeConfig();
         }
     } catch {
         // Silently ignore - server status is non-critical for initialization

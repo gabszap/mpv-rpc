@@ -762,4 +762,128 @@ describe("bridge auto-fetch episode dedupe", () => {
         const stream2kResolved = _autoFetchDedupeForTests.findBestStream(streams2k, { preferredQuality: "1440p" });
         expect(stream2kResolved.url).toBe("https://streams.example.test/2k.mkv");
     });
+
+    it("falls back to Cinemeta series meta and reads video.name when stream addons return no videos", async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date("2026-12-27T22:00:00.000Z"));
+        const consoleLogSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+        const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+            const url = String(input);
+            if (url.startsWith("https://stream-only.example/meta/series/")) {
+                return Response.json({ meta: { id: "tt14115938", type: "series", name: "The Eminence in Shadow" } });
+            }
+            if (url === "https://v3-cinemeta.strem.io/meta/series/tt14115938.json") {
+                return Response.json({
+                    meta: {
+                        id: "tt14115938",
+                        type: "series",
+                        name: "The Eminence in Shadow",
+                        videos: [
+                            { id: "tt14115938:1:4", name: "Sadism's Rewards", released: "2022-10-26T13:30:00.000Z" },
+                            { id: "tt14115938:1:5", name: "I Am...", released: "2022-11-02T13:30:00.000Z" },
+                            { id: "tt14115938:1:6", name: "Pretenders", released: "2027-01-10T13:30:00.000Z" },
+                        ],
+                    },
+                });
+            }
+            if (url.includes("/stream/series/tt14115938:1:5.json")) {
+                return Response.json({
+                    streams: [
+                        {
+                            url: "https://streams.example.test/shadow-s01e05.mkv",
+                            title: "🎬 The Eminence in Shadow",
+                        },
+                    ],
+                });
+            }
+            return Response.json({ streams: [] });
+        });
+        vi.stubGlobal("fetch", fetchMock);
+
+        const config = {
+            providers: [{ enabled: true, url: "https://stream-only.example", name: "Stream Only Addon" }],
+        };
+
+        const result = await _autoFetchDedupeForTests.collectNextEpisodes(
+            config,
+            "tt14115938",
+            "Kage no Jitsuryokusha ni Naritakute!",
+            1,
+            4,
+            2,
+            [],
+            {
+                sessionId: "session-shadow",
+                libraryItemId: "mal:54595",
+                seriesId: "mal:54595",
+                imdbId: "tt14115938",
+                videoId: "tt14115938:1:4",
+                mappingVerified: true,
+                catalogVideoIds: ["tt14115938:1:4", "tt14115938:1:5", "tt14115938:1:6"],
+            },
+        );
+
+        expect(result.items).toHaveLength(1);
+        expect(result.items[0]).toMatchObject({
+            season: 1,
+            episode: 5,
+            videoId: "tt14115938:1:5",
+            episodeTitle: "I Am...",
+            displayTitle: "Kage no Jitsuryokusha ni Naritakute! S01E05 - I Am...",
+        });
+        expect(result.skippedUnreleased).toBe(1);
+        expect(consoleLogSpy).not.toHaveBeenCalledWith(expect.stringContaining("No series meta available"));
+        expect(consoleLogSpy).toHaveBeenCalledWith(
+            expect.stringContaining("Discovered 3 episodes from Cinemeta meta tt14115938"),
+        );
+    });
+
+    it("falls back to session catalogVideoIds before sequential increment when addon and Cinemeta meta are unavailable", async () => {
+        const consoleLogSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+        const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+            const url = String(input);
+            if (url.includes("/meta/series/")) {
+                return Response.json({});
+            }
+            if (url.includes("/stream/series/tt14115938:2:1.json")) {
+                return Response.json({
+                    streams: [{ url: "https://streams.example.test/shadow-s02e01.mkv", title: "Shadow S02E01" }],
+                });
+            }
+            return Response.json({ streams: [] });
+        });
+        vi.stubGlobal("fetch", fetchMock);
+
+        const config = {
+            providers: [{ enabled: true, url: "https://stream-only.example", name: "Stream Only Addon" }],
+        };
+
+        const result = await _autoFetchDedupeForTests.collectNextEpisodes(
+            config,
+            "tt14115938",
+            "Kage no Jitsuryokusha ni Naritakute!",
+            1,
+            20,
+            1,
+            [],
+            {
+                sessionId: "session-shadow",
+                libraryItemId: "mal:54595",
+                seriesId: "mal:54595",
+                imdbId: "tt14115938",
+                videoId: "tt14115938:1:20",
+                mappingVerified: true,
+                catalogVideoIds: ["tt14115938:1:20", "tt14115938:2:1"],
+            },
+        );
+
+        expect(result.items).toHaveLength(1);
+        expect(result.items[0]).toMatchObject({
+            season: 2,
+            episode: 1,
+            videoId: "tt14115938:2:1",
+            episodeTitle: null,
+        });
+        expect(consoleLogSpy).not.toHaveBeenCalledWith(expect.stringContaining("No series meta available"));
+    });
 });

@@ -165,11 +165,33 @@ function doKnownImdbIdsMatch(context: StremioPlaybackContext, data: MpvData): bo
     return Boolean(context.imdbId && context.imdbId === (data.stremioObservedIds ?? data).imdb_id);
 }
 
+function isVerifiedAggregateImdbSession(context: StremioPlaybackContext): boolean {
+    return Boolean(
+        context.sessionId &&
+            context.imdbId &&
+            context.mappingVerified === true &&
+            context.videoId &&
+            context.catalogVideoIds?.includes(context.videoId) &&
+            parseSeriesVideoPosition(context.videoId, context.imdbId) !== null,
+    );
+}
+
 function doKnownProviderIdsConflict(context: StremioPlaybackContext, data: MpvData): boolean {
+    // MAL and Kitsu assign distinct IDs per season/cour. When an addon binds a
+    // MAL/Kitsu library container to a verified multi-season IMDb catalog in an
+    // active bridge session, playback of another season resolves a different
+    // MAL/Kitsu ID for the same show.
+    const allowAggregateSeasonProviderId = isVerifiedAggregateImdbSession(context);
     const contextMalId = readContextProviderId(context, "mal");
     const dataMalId = readMpvNumericId(data, "mal_id");
     const sameDrStoneEntry = matchesDrStoneSplitEntry(context, data);
-    if (contextMalId && dataMalId && contextMalId !== dataMalId && !sameDrStoneEntry) {
+    if (
+        contextMalId &&
+        dataMalId &&
+        contextMalId !== dataMalId &&
+        !sameDrStoneEntry &&
+        !allowAggregateSeasonProviderId
+    ) {
         return true;
     }
 
@@ -181,7 +203,7 @@ function doKnownProviderIdsConflict(context: StremioPlaybackContext, data: MpvDa
 
     const contextKitsuId = readContextProviderId(context, "kitsu");
     const dataKitsuId = readMpvNumericId(data, "kitsu_id");
-    return Boolean(contextKitsuId && dataKitsuId && contextKitsuId !== dataKitsuId);
+    return Boolean(contextKitsuId && dataKitsuId && contextKitsuId !== dataKitsuId && !allowAggregateSeasonProviderId);
 }
 
 function matchesDrStoneSplitEntry(context: StremioPlaybackContext, data: MpvData): boolean {

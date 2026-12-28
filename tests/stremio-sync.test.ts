@@ -1486,6 +1486,263 @@ describe("Stremio sync MVP", () => {
         expect(api.putLibraryItem).not.toHaveBeenCalled();
     });
 
+    it("accepts verified aggregate IMDb catalog session when MAL season ID differs from library container ID", async () => {
+        mockPlaybackContext({
+            libraryItemId: "mal:54595",
+            seriesId: "mal:54595",
+            imdbId: "tt14115938",
+            videoId: "tt14115938:1:4",
+            name: "Kage no Jitsuryokusha ni Naritakute!",
+            nameSource: "metadata-by-id",
+            metadataOrigin: "addon",
+            mappingVerified: true,
+            catalogVideoIds: ["tt14115938:1:1", "tt14115938:1:4", "tt14115938:2:1"],
+            sessionId: TEST_AUTH.sessionId,
+            accountId: createHash("sha256").update(TEST_AUTH.authKey).digest("hex"),
+            type: "series",
+            season: 1,
+            episode: 4,
+            episodesInSeason: null,
+        });
+        vi.mocked(api.getLibraryItem).mockResolvedValue({
+            _id: "mal:54595",
+            _mtime: "2026-03-15T10:00:00.000Z",
+            state: {
+                timeWatched: 0,
+                overallTimeWatched: 0,
+                timesWatched: 0,
+                flaggedWatched: 0,
+                video_id: "tt14115938:1:3",
+            },
+        });
+
+        await expect(
+            trySyncStremio(
+                createMpvData({
+                    media_title: "The.Eminence.in.Shadow.S01E04.1080p.DSNP.WEB-DL.DDP2.0.H.264-VARYG",
+                    series_title: "The Eminence in Shadow",
+                    season: 1,
+                    episode: 4,
+                    filename: "The.Eminence.in.Shadow.S01E04.1080p.DSNP.WEB-DL.DDP2.0.H.264-VARYG.mkv",
+                    imdb_id: undefined,
+                    mal_id: 48316,
+                    stremioObservedIds: { mal_id: 48316 },
+                    percent_pos: 50,
+                }),
+            ),
+        ).resolves.toEqual({
+            status: "synced",
+            libraryItemId: "mal:54595",
+        });
+
+        const [updatedItem] = vi.mocked(api.putLibraryItem).mock.calls[0];
+        expect(updatedItem.state).toMatchObject({
+            season: 1,
+            episode: 4,
+            video_id: "tt14115938:1:4",
+        });
+    });
+
+    it("accepts verified aggregate IMDb catalog session when Kitsu season ID differs from library container ID", async () => {
+        mockPlaybackContext({
+            libraryItemId: "kitsu:47144",
+            seriesId: "kitsu:47144",
+            imdbId: "tt14115938",
+            videoId: "tt14115938:1:4",
+            name: "Kage no Jitsuryokusha ni Naritakute!",
+            nameSource: "metadata-by-id",
+            metadataOrigin: "addon",
+            mappingVerified: true,
+            catalogVideoIds: ["tt14115938:1:1", "tt14115938:1:4", "tt14115938:2:1"],
+            sessionId: TEST_AUTH.sessionId,
+            accountId: createHash("sha256").update(TEST_AUTH.authKey).digest("hex"),
+            type: "series",
+            season: 1,
+            episode: 4,
+            episodesInSeason: null,
+        });
+        vi.mocked(api.getLibraryItem).mockResolvedValue({
+            _id: "kitsu:47144",
+            _mtime: "2026-03-15T10:00:00.000Z",
+            state: {
+                timeWatched: 0,
+                overallTimeWatched: 0,
+                timesWatched: 0,
+                flaggedWatched: 0,
+            },
+        });
+
+        await expect(
+            trySyncStremio(
+                createMpvData({
+                    media_title: "The.Eminence.in.Shadow.S01E04.1080p.DSNP.WEB-DL.DDP2.0.H.264-VARYG",
+                    series_title: "The Eminence in Shadow",
+                    season: 1,
+                    episode: 4,
+                    filename: "The.Eminence.in.Shadow.S01E04.1080p.DSNP.WEB-DL.DDP2.0.H.264-VARYG.mkv",
+                    imdb_id: undefined,
+                    kitsu_id: 44061,
+                    stremioObservedIds: { mal_id: null, kitsu_id: 44061 },
+                    percent_pos: 50,
+                }),
+            ),
+        ).resolves.toEqual({
+            status: "synced",
+            libraryItemId: "kitsu:47144",
+        });
+    });
+
+    it("rejects differing MAL ID in a session when the IMDb catalog mapping is not verified", async () => {
+        mockPlaybackContext({
+            libraryItemId: "mal:54595",
+            seriesId: "mal:54595",
+            imdbId: "tt14115938",
+            videoId: "tt14115938:1:4",
+            name: "Kage no Jitsuryokusha ni Naritakute!",
+            mappingVerified: false,
+            catalogVideoIds: ["tt14115938:1:4"],
+            sessionId: TEST_AUTH.sessionId,
+            accountId: createHash("sha256").update(TEST_AUTH.authKey).digest("hex"),
+            type: "series",
+            season: 1,
+            episode: 4,
+            episodesInSeason: null,
+        });
+
+        await expect(
+            trySyncStremio(
+                createMpvData({
+                    series_title: "The Eminence in Shadow",
+                    season: 1,
+                    episode: 4,
+                    filename: "The.Eminence.in.Shadow.S01E04.mkv",
+                    imdb_id: undefined,
+                    mal_id: 48316,
+                    stremioObservedIds: { mal_id: 48316 },
+                    percent_pos: 50,
+                }),
+            ),
+        ).resolves.toEqual({
+            status: "skipped",
+            reason: "playback-context-mismatch",
+        });
+
+        expect(api.getLibraryItem).not.toHaveBeenCalled();
+        expect(api.putLibraryItem).not.toHaveBeenCalled();
+    });
+
+    it("rejects differing MAL ID in a native non-IMDb session", async () => {
+        mockPlaybackContext({
+            libraryItemId: "mal:54595",
+            seriesId: "mal:54595",
+            imdbId: null,
+            videoId: "mal:54595:1:4",
+            name: "Kage no Jitsuryokusha ni Naritakute!",
+            mappingVerified: true,
+            catalogVideoIds: ["mal:54595:1:4"],
+            sessionId: TEST_AUTH.sessionId,
+            accountId: createHash("sha256").update(TEST_AUTH.authKey).digest("hex"),
+            type: "series",
+            season: 1,
+            episode: 4,
+            episodesInSeason: null,
+        });
+
+        await expect(
+            trySyncStremio(
+                createMpvData({
+                    series_title: "The Eminence in Shadow",
+                    season: 1,
+                    episode: 4,
+                    filename: "The.Eminence.in.Shadow.S01E04.mkv",
+                    imdb_id: undefined,
+                    mal_id: 48316,
+                    stremioObservedIds: { mal_id: 48316 },
+                    percent_pos: 50,
+                }),
+            ),
+        ).resolves.toEqual({
+            status: "skipped",
+            reason: "playback-context-mismatch",
+        });
+
+        expect(api.getLibraryItem).not.toHaveBeenCalled();
+        expect(api.putLibraryItem).not.toHaveBeenCalled();
+    });
+
+    it("still rejects conflicting observed IMDb or TVDB IDs in a verified aggregate IMDb catalog session", async () => {
+        mockPlaybackContext({
+            libraryItemId: "mal:54595",
+            seriesId: "mal:54595",
+            imdbId: "tt14115938",
+            videoId: "tt14115938:1:4",
+            name: "Kage no Jitsuryokusha ni Naritakute!",
+            mappingVerified: true,
+            catalogVideoIds: ["tt14115938:1:4"],
+            sessionId: TEST_AUTH.sessionId,
+            accountId: createHash("sha256").update(TEST_AUTH.authKey).digest("hex"),
+            type: "series",
+            season: 1,
+            episode: 4,
+            episodesInSeason: null,
+        });
+
+        await expect(
+            trySyncStremio(
+                createMpvData({
+                    series_title: "The Eminence in Shadow",
+                    season: 1,
+                    episode: 4,
+                    filename: "The.Eminence.in.Shadow.S01E04.mkv",
+                    imdb_id: "tt9999999",
+                    mal_id: 48316,
+                    stremioObservedIds: { imdb_id: "tt9999999", mal_id: 48316 },
+                    percent_pos: 50,
+                }),
+            ),
+        ).resolves.toEqual({
+            status: "skipped",
+            reason: "playback-context-mismatch",
+        });
+
+        mockPlaybackContext({
+            libraryItemId: "tvdb:111",
+            seriesId: "tvdb:111",
+            imdbId: "tt14115938",
+            videoId: "tt14115938:1:4",
+            name: "Kage no Jitsuryokusha ni Naritakute!",
+            mappingVerified: true,
+            catalogVideoIds: ["tt14115938:1:4"],
+            sessionId: TEST_AUTH.sessionId,
+            accountId: createHash("sha256").update(TEST_AUTH.authKey).digest("hex"),
+            type: "series",
+            season: 1,
+            episode: 4,
+            episodesInSeason: null,
+        });
+
+        await expect(
+            trySyncStremio(
+                createMpvData({
+                    series_title: "The Eminence in Shadow",
+                    season: 1,
+                    episode: 4,
+                    filename: "The.Eminence.in.Shadow.S01E04.mkv",
+                    imdb_id: undefined,
+                    tvdb_id: 222,
+                    stremioObservedIds: { mal_id: null, tvdb_id: 222 },
+                    percent_pos: 50,
+                }),
+            ),
+        ).resolves.toEqual({
+            status: "skipped",
+            reason: "playback-context-mismatch",
+        });
+
+        expect(api.getLibraryItem).not.toHaveBeenCalled();
+        expect(api.putLibraryItem).not.toHaveBeenCalled();
+    });
+
     it("dedupes repeated playback-context-mismatch detail logs for the same fingerprint", async () => {
         const consoleLogSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
         mockPlaybackContext({

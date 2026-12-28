@@ -211,13 +211,15 @@ async function resolveRouteMetadata(content, providers, limit, isCurrent, signal
     if (native?.meta) content.catalogVideoIds = native.meta.videos.map((video) => video?.id);
     const videos = (nativeMeta ?? streamMeta)?.videos ?? [];
     for (const video of videos) {
-        if (video?.id === videoId && typeof video.title === "string") {
-            content.episodeTitle = video.title;
+        const videoTitle = typeof video?.title === "string" ? video.title : video?.name;
+        if (video?.id === videoId && typeof videoTitle === "string" && videoTitle.trim()) {
+            content.episodeTitle = videoTitle.trim();
         }
     }
     return videos.flatMap((video) => {
         const position = parseSeriesVideoPosition(video?.id, streamId);
-        return position?.season > 0 ? [{ ...position, videoId: video.id, title: video.title }] : [];
+        const videoTitle = typeof video?.title === "string" ? video.title : video?.name;
+        return position?.season > 0 ? [{ ...position, videoId: video.id, title: videoTitle }] : [];
     });
 }
 
